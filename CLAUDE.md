@@ -1,0 +1,87 @@
+# flagpole
+
+FlagPole is a feature flag service written in Java. Teams define flags with
+targeting rules (user id, app version, platform, location, percentage
+rollouts), change them from a dashboard, and applications evaluate them
+locally through an SDK that receives changes in real time. A demo
+"calculator" app adds two numbers when its flag is off and multiplies them
+when it is on.
+
+Full design: docs/design.md. Phase plan: docs/plan.md. Follow them; ask
+before deviating, and update the design doc in the same change when a
+decision changes.
+
+## Stack
+Java 25 (LTS). Gradle with the Kotlin DSL, the wrapper and a version
+catalog (gradle/libs.versions.toml). Spring Boot, latest stable 4.x at
+scaffold time (server and demo only; check the current version, don't
+guess). PostgreSQL with Flyway migrations and Spring's JdbcClient (no JPA).
+Redis (Spring Data Redis, Lettuce) for pub/sub. Jackson 3 (tools.jackson) for JSON.
+Micrometer with the Prometheus registry. JUnit 6 (Jupiter), AssertJ, Testcontainers,
+JMH. Local dependencies: Docker Compose. Later: kind,
+kube-prometheus-stack, k6.
+Base package: io.github.yashhkataria.flagpole
+
+## Repo layout
+- flagpole-core/: flag model (records), Evaluator, Bucketer, operators,
+  Validator. Zero runtime dependencies; shared by server and SDK.
+- flagpole-server/: Spring Boot service. Packages: admin (admin API),
+  sdkapi (snapshot endpoint), stream (SSE), store (Postgres), audit, seed,
+  rollout (scheduled rollouts, Phase 6), metrics. The dashboard is static
+  files under src/main/resources/static/.
+- flagpole-sdk-java/: client library. Depends on flagpole-core and Jackson
+  only; uses the JDK's java.net.http.HttpClient.
+- demo-calculator/: Spring Boot demo app that uses the SDK.
+- flags/: seed flag files (JSON), provisioned at server startup.
+- testdata/bucketing-vectors.json: hash test vectors every SDK must pass.
+- deploy/: compose.yaml, kind/, k8s/, monitoring/.
+- loadtest/: k6 scripts. scripts/: experiment runners and tool checks.
+- docs/: design.md, plan.md, notes.md, setup.md, results.md, img/.
+
+## Conventions
+- Propose a plan before writing code; keep each change small.
+- Records for immutable data; sealed interfaces when a value is one of a
+  fixed set of shapes; switch pattern matching over them. No Lombok.
+- Constructor injection only. No field injection, no static state.
+- flagpole-core is pure: no I/O, no logging framework, no clock reads
+  (take a java.time.Clock when time matters).
+- Timeouts on every network call (HTTP client, JDBC, Redis). No unbounded
+  waits, no unbounded queues.
+- Virtual threads on in Spring (spring.threads.virtual.enabled=true).
+- Errors from HTTP APIs are RFC 9457 problem details (Spring ProblemDetail).
+- Structured JSON logs (Spring Boot structured logging). Every request
+  line carries request_id; every flag-related line carries flag_key and env.
+- Tests: JUnit (Jupiter) parameterized tests (table-driven) for pure logic;
+  Testcontainers for Postgres and Redis; MockMvc for API slices.
+- No new dependencies without asking.
+- Config via environment variables, documented in the README.
+- After each change, explain what you did and why in a few lines.
+- Never create cloud resources without asking first.
+- Out of scope until told otherwise: authentication and authorization. The
+  admin API and dashboard are unauthenticated; expose them only on
+  localhost or inside the cluster. Mark the places auth will plug in with
+  a `// AUTH:` comment.
+
+## Phase gate (mandatory)
+A phase is done only when all of these hold, in this order:
+1. Tests pass (`make test`) and the phase is verified end to end
+   (locally with Docker Compose until Phase 8, in kind from Phase 8 on).
+2. docs/design.md, README and the Status section below are updated.
+3. docs/notes.md has the phase's entry with every template field filled:
+   what was built, key decision, trade-off, what broke and the fix, an
+   interview question, and measured numbers.
+4. The phase is committed, pushed, and tagged `phase-N`.
+Do not propose or start the next phase while the previous phase's
+notes.md entry is missing or incomplete; write it first.
+
+## Commands
+Planned targets (add each one in the phase that needs it):
+make help | make tools | make up | make down | make test | make test-unit
+make bench | make server | make demo | make lint | make build
+make kind-up | make kind-down | make deploy | make load | make experiment
+make failover | make e2e
+
+## Status
+Phase 0 (project setup) done: multi-module Gradle build, compose with
+Postgres and Redis, Makefile, tool check, CI, Spotless. Next: Phase 1
+(evaluation engine), not started.

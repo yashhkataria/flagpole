@@ -1,0 +1,35 @@
+{
+  "key": "calc-multiply",
+  "description": "Calculator multiplies instead of adding",
+  "type": "boolean",
+  "variations": [{"key": "off", "value": false}, {"key": "on", "value": true}],
+  "environments": {
+    "dev": {
+      "enabled": true,
+      "offVariation": "off",
+      "targets": {"on": ["yash"]},
+      "rules": [
+        {
+          "id": "android-beta",
+          "description": "20% of Android users on app 5.0.0 or newer",
+          "conditions": [
+            {"attribute": "platform", "operator": "in", "values": ["android"]},
+            {"attribute": "appVersion", "operator": "semverGte", "values": ["5.0.0"]}
+          ],
+          "serve": {"rollout": [{"variation": "on", "weight": 20000},
+                                {"variation": "off", "weight": 80000}]}
+        },
+        {
+          "id": "gurugram-pilot",
+          "description": "Everyone within 10 km of Gurugram",
+          "conditions": [
+            {"attribute": "location", "operator": "withinRadiusKm",
+             "values": ["28.4595", "77.0266", "10"]}
+          ],
+          "serve": {"variation": "on"}
+        }
+      ],
+      "fallthrough": {"variation": "off"}
+    }
+  }
+}

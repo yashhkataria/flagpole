@@ -1,0 +1,32 @@
+# FlagPole developer commands. Run `make help` for the list.
+# Works with GNU Make 3.81 (the macOS default).
+.DEFAULT_GOAL := help
+SHELL := /bin/bash
+
+COMPOSE := docker compose -f deploy/compose.yaml
+GRADLE := ./gradlew
+# Seconds `make up` waits for the containers to become healthy.
+UP_TIMEOUT ?= 90
+
+.PHONY: help tools up down test build lint
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+tools: ## Check that the required tools are installed
+	@scripts/check-tools.sh
+
+up: ## Start Postgres and Redis and wait until they are healthy
+	$(COMPOSE) up -d --wait --wait-timeout $(UP_TIMEOUT)
+
+down: ## Stop Postgres and Redis (data volumes are kept)
+	$(COMPOSE) down
+
+test: ## Run all tests
+	$(GRADLE) test
+
+lint: ## Check formatting (fix with ./gradlew spotlessApply)
+	$(GRADLE) spotlessCheck
+
+build: ## Compile, check formatting, run all tests and checks, build jars
+	$(GRADLE) build
