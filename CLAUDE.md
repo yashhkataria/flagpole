@@ -82,6 +82,7 @@ make kind-up | make kind-down | make deploy | make load | make experiment
 make failover | make e2e
 
 ## Status
-Phase 0 (project setup) done: multi-module Gradle build, compose with
-Postgres and Redis, Makefile, tool check, CI, Spotless. Next: Phase 1
-(evaluation engine), not started.
+Phase 0 (project setup) done. Phase 1 (evaluation engine) done: model,
+operators, SemVer, haversine, MurmurHash3 bucketing with shared test
+vectors, Validator, PreparedFlag + Evaluator, JMH benchmarks (`make bench`).
+Next: Phase 2 (server, storage and admin API), not started.

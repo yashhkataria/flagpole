@@ -8,7 +8,7 @@ GRADLE := ./gradlew
 # Seconds `make up` waits for the containers to become healthy.
 UP_TIMEOUT ?= 90
 
-.PHONY: help tools up down test build lint
+.PHONY: help tools up down test build lint bench
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -27,6 +27,10 @@ test: ## Run all tests
 
 lint: ## Check formatting (fix with ./gradlew spotlessApply)
 	$(GRADLE) spotlessCheck
+
+bench: ## Run the evaluation benchmarks (JMH, about 3 minutes)
+	$(GRADLE) :flagpole-core:jmh
+	@echo "Results: flagpole-core/build/results/jmh/results.json"
 
 build: ## Compile, check formatting, run all tests and checks, build jars
 	$(GRADLE) build

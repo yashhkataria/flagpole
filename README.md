@@ -8,7 +8,8 @@ calculator adds two numbers when its flag is off and multiplies them when
 it is on. See [docs/design.md](docs/design.md) for the design and
 [docs/plan.md](docs/plan.md) for the build plan.
 
-> Status: Phase 0 (project skeleton). The services start but do nothing yet.
+> Status: Phase 1 done: the evaluation engine (`flagpole-core`). The server,
+> SDK and demo start but don't serve flags yet (Phases 2 and 3).
 
 ## Quick start
 
@@ -20,6 +21,7 @@ make tools   # check required tools
 make up      # start PostgreSQL and Redis (deploy/compose.yaml), wait until healthy
 make test    # run all tests
 make build   # compile, check formatting, run all checks, build jars
+make bench   # evaluation benchmarks (JMH, about 3 minutes)
 make down    # stop PostgreSQL and Redis
 ```
 
@@ -33,6 +35,30 @@ make down    # stop PostgreSQL and Redis
 | `flagpole-server` | Spring Boot service: admin API, snapshot API, SSE stream, dashboard. |
 | `flagpole-sdk-java` | Client library. Depends only on `flagpole-core` and Jackson (the build enforces it). |
 | `demo-calculator` | Spring Boot demo app that uses the SDK. |
+
+## The evaluation engine
+
+`flagpole-core` answers "which variation does this user get, and why?",
+following [design section 4](docs/design.md#4-evaluation):
+
+```java
+PreparedFlag prepared = PreparedFlag.prepare(flag, devConfig);   // once per change
+EvalContext ctx = EvalContext.builder("user-42")
+    .platform("android").appVersion("5.12.0").location(28.45, 77.02).build();
+EvaluationResult r = Evaluator.evaluate(prepared, ctx, BoolValue.FALSE);
+// r.value(), r.variationKey(), r.reason() (e.g. RULE_MATCH android-beta)
+```
+
+It never throws: a missing, archived or invalid flag returns the caller's
+default with a reason. `Validator.validate(...)` lists every problem in a
+flag with its path, e.g. `rules[1].conditions[0].operator: unknown operator
+"regex"`.
+
+**Bucketing vectors.** [`testdata/bucketing-vectors.json`](testdata/bucketing-vectors.json)
+holds 64 inputs with the bucket every SDK must compute (and 10 raw
+MurmurHash3 hashes). The expected values come from an independent
+implementation, the Python `mmh3` package, via
+[`scripts/gen-bucketing-vectors.py`](scripts/gen-bucketing-vectors.py).
 
 ## Configuration
 

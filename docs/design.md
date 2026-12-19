@@ -81,7 +81,9 @@ still catches up from Postgres (section 8).
 A **rule** is `{id, description, conditions[], serve}`. Conditions are
 ANDed. `serve` is either `{variation}` or `{rollout: [{variation,
 weight}], bucketBy}` where weights are in thousandths of a percent and
-sum to 100000. `bucketBy` defaults to `userId`.
+sum to 100000. `bucketBy` defaults to `userId` and must name a string
+attribute: numbers turn into text differently in each language, which
+would give the same user different buckets in different SDKs.
 
 A **condition** is `{attribute, operator, values[], negate?}`.
 
@@ -128,24 +130,42 @@ A **condition** is `{attribute, operator, values[], negate?}`.
 
 Input: a flag, an environment configuration, a **context** and the
 caller's default value. Output: an `EvaluationResult {value, variationKey,
-reason, ruleId?, ruleIndex?, flagVersion}`. Evaluation never throws.
+reason, flagVersion, configVersion}`, where `reason` is one of `OFF`,
+`TARGET_MATCH`, `RULE_MATCH {ruleId, ruleIndex}`, `FALLTHROUGH`,
+`FLAG_NOT_FOUND` or `ERROR {kind}`. Both versions are returned, so it is
+clear which change (to the flag, or to this environment) produced a
+result. Evaluation never throws.
+
+**Prepare once, evaluate many times.** A flag and one environment's
+configuration are first turned into a `PreparedFlag`: target lists become
+a hash map, `in` values a hash set, numbers and semvers are parsed, and
+every result that doesn't depend on the user (rule matches, fallthrough,
+off) is built ahead of time. This happens once per change; evaluation then
+only reads it. `prepare` runs the Validator, and a flag that fails
+validation evaluates to the caller's default with `ERROR MALFORMED_FLAG`
+(it can't normally get there: writes are validated first).
+`evaluate(flag, config, context, default)` is a shortcut that prepares and
+evaluates in one call, for tests and the dashboard's "try it".
 
 Order:
 1. Flag missing or archived → caller's default, reason `FLAG_NOT_FOUND`.
-2. `enabled == false` → `offVariation`, reason `OFF`.
-3. `userId` in a target list → that variation, reason `TARGET_MATCH`.
-4. Rules in order; the first whose conditions all match → its `serve`,
+2. Flag fails validation → caller's default, reason `ERROR` with kind
+   `MALFORMED_FLAG`.
+3. `enabled == false` → `offVariation`, reason `OFF`.
+4. `userId` in a target list → that variation, reason `TARGET_MATCH`.
+5. Rules in order; the first whose conditions all match → its `serve`,
    reason `RULE_MATCH` (with `ruleId`, `ruleIndex`).
-5. Otherwise → `fallthrough`, reason `FALLTHROUGH`.
-6. If `serve` is a rollout and the `bucketBy` attribute is missing →
-   caller's default, reason `ERROR` with kind `MISSING_BUCKET_KEY`.
-7. If the variation's value doesn't match the type the caller asked for
+6. Otherwise → `fallthrough`, reason `FALLTHROUGH`.
+7. If `serve` is a rollout and the `bucketBy` attribute is missing or not a
+   string → caller's default, reason `ERROR` with kind `MISSING_BUCKET_KEY`.
+8. If the variation's value doesn't match the type of the caller's default
    (e.g. `boolVariation` on a string flag) → caller's default, reason
    `ERROR` with kind `WRONG_TYPE`.
 
-A condition on an attribute the context doesn't have evaluates to
-**false** (not an error), and `negate` doesn't turn a missing attribute
-into a match.
+A condition on an attribute the context doesn't have, or whose value has
+the wrong type for the operator (e.g. `startsWith` on a number), evaluates
+to **false** (not an error), and `negate` doesn't turn either into a
+match. A rule with no conditions matches everyone.
 
 ## 5. Context and operators
 
@@ -166,20 +186,36 @@ boolean).
 
 | Operator | Applies to | Meaning |
 |---|---|---|
-| `in` | string, number | value equals any of `values` (checked with a HashSet) |
+| `in` | string, number, boolean | value equals any of `values` (checked with a HashSet); numbers compare as numbers (`1` matches `"1.0"`), booleans match `"true"`/`"false"` |
 | `startsWith`, `endsWith`, `contains` | string | any of `values` |
 | `lt`, `lte`, `gt`, `gte` | number | compared with `values[0]` |
 | `semverEq`, `semverLt`, `semverLte`, `semverGt`, `semverGte` | semver | SemVer 2.0 precedence, pre-releases included |
 | `withinRadiusKm` | location | `values = [lat, lon, km]`, haversine distance |
 
+Condition `values` are always strings in the JSON (`["10"]`, not `[10]`);
+numeric, semver and location operators parse them when the flag is
+prepared, and the Validator rejects values that don't parse. Operators
+are stored as strings too, so an unknown one reaches the Validator and is
+reported with its path instead of failing JSON parsing.
+
 String comparison is case-sensitive; `country` values are upper-cased on
-input. A regex operator is deliberately left out: user-supplied regexes
+input (in the context and in condition values). SemVer is strict: no
+leading `v`, build metadata ignored for comparison. `withinRadiusKm`
+includes the boundary (distance ≤ km) and uses a mean Earth radius of
+6371.0 km. A regex operator is deliberately left out: user-supplied regexes
 can be made catastrophically slow (ReDoS) inside every client app.
 Polygon geofences (`withinPolygon`) and reusable **segments** are extras.
 
 Validation limits (rejected with a 400 problem detail): at most 100 rules,
 20 conditions per rule, 10,000 values per condition, 1,000 target users
-per variation, 256 KB per flag document.
+per variation, 256 KB per flag document. The Validator in flagpole-core
+checks all of these except the document size, which the server checks on
+the raw JSON (core never sees bytes). It also rejects: unknown operators
+and flag types, values that don't parse for their operator, references to
+variations that don't exist, rollout weights that don't sum to 100000, a
+user listed under two variations' targets, rule ids that are missing,
+repeated or don't match the flag key pattern, and a `bucketBy` (or a
+`withinRadiusKm`) on a built-in attribute of the wrong type.
 
 ## 6. Bucketing (percentage rollouts)
 
