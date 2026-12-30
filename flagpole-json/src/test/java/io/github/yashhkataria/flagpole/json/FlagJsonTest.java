@@ -7,11 +7,16 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import io.github.yashhkataria.flagpole.core.model.AttributeValue.LocationAttr;
 import io.github.yashhkataria.flagpole.core.model.AttributeValue.NumberAttr;
 import io.github.yashhkataria.flagpole.core.model.EvalContext;
+import io.github.yashhkataria.flagpole.core.model.Flag;
+import io.github.yashhkataria.flagpole.core.model.FlagValue.BoolValue;
 import io.github.yashhkataria.flagpole.core.model.Serve.ServeRollout;
+import io.github.yashhkataria.flagpole.core.model.Variation;
 import io.github.yashhkataria.flagpole.core.validate.Validator;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -104,5 +109,29 @@ class FlagJsonTest {
                     FlagJson.parse("{\"attributes\": {\"location\": {\"lat\": 99, \"lon\": 0}}}"),
                     "context"))
         .hasMessageContaining("context.attributes.location: not a valid location");
+  }
+
+  @Test
+  void snapshotsReadBackWhatTheServerWrites() {
+    var config = FlagJson.readConfig(FlagJson.parse(CONFIG), 7);
+    Flag flag =
+        new Flag(
+            "beta",
+            null,
+            "boolean",
+            List.of(new Variation("off", BoolValue.FALSE), new Variation("on", BoolValue.TRUE)),
+            "s",
+            false,
+            3);
+    String json = "{\"seq\":12,\"flags\":[" + FlagJson.writeForSdk(flag, config) + "]}";
+    assertThat(FlagJson.readSnapshot(json.getBytes(StandardCharsets.UTF_8)))
+        .isEqualTo(new SdkSnapshot(12, List.of(new SdkFlag(flag, config, List.of()))));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"[]", "{}", "{\"seq\":1}", "{\"seq\":\"1\",\"flags\":[]}", "oops"})
+  void aBodyThatIsNotASnapshotIsRefused(String body) {
+    assertThatThrownBy(() -> FlagJson.readSnapshot(body.getBytes(StandardCharsets.UTF_8)))
+        .isInstanceOf(InvalidJsonException.class);
   }
 }

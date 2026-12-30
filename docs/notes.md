@@ -227,3 +227,53 @@ required; write "none" only when that is true.
     trusting a benchmark.
   - Tests: 356 in the build (47 in the server, most against a real
     Postgres); the server suite takes about 15 s.
+
+### Phase 3: Java SDK (2026-12-30)
+- **What I built:** `flagpole-sdk-java`: an app downloads its flags once,
+  answers from memory, and checks for changes in the background with
+  `If-None-Match`. States, change listeners, a startup wait, `close()`. The
+  server now refreshes its snapshots right after a save, and its ETag
+  includes a fingerprint of the content. `make publish-local` makes the SDK
+  importable, and a small calculator outside this repository imports it.
+- **Key decision and why:** The test app is not part of this repository (my
+  correction to the plan). Inside one build, Gradle links the modules
+  directly, so a dependency missing from the published library would go
+  unnoticed. A second decision: strict in, tolerant out. The server rejects
+  unknown fields in what people write, because they are typos; the SDK skips
+  them, because they come from a newer server and apps can't be upgraded
+  together with it. A flag it can't understand falls back alone.
+- **Trade-off I accepted:** Polling: a change takes up to one interval to
+  arrive, and every app downloads all flags again when one changes
+  (streaming in Phase 5 fixes both). An app can be behind, but never down.
+  Several edits between two polls reach a listener as one change.
+- **Something that broke and how I fixed it:** Three traps found before they
+  could bite, each now covered by a test. (1) Java's `HttpRequest.timeout`
+  stops counting when the response headers arrive: a server that froze
+  mid-body was still hanging after 6 s with a 1 s timeout. The SDK limits
+  the whole download itself. (2) The ETag was only the change number, so
+  after a database reset the same number could mean different flags and
+  apps would keep the old ones. (3) A location of 999 threw an exception
+  while building the context, inside the app's own code; it now counts as
+  missing.
+- **Interview question this phase prepares me for (and my answer):** "How do
+  you design an SDK that can't take down its host?" It answers from an
+  immutable map behind one volatile reference, so a check takes no lock and
+  no network call. Everything that can fail or hang (downloads, the app's
+  own listeners) runs on background threads, with a limit on every wait and
+  queue. Without fresh data it uses the last known flags, without any data
+  the caller's default. It retries with backoff and jitter so that recovering
+  servers aren't flooded, and it brings only Jackson along.
+- **Numbers recorded (if any):** MacBook Air (Apple silicon, 10 cores), JDK
+  25.0.5.1, `make measure`, two runs, with a kind cluster also running
+  (load about 3).
+  - From sending a change to the SDK using it, 1 s poll, 20 clients with
+    1,000 flags each: p50 0.59-0.60 s, p99 0.94-0.97 s, max 1.01 s
+    (n = 300 per run).
+  - SDK memory with 1,000 flags: 4.2-4.3 MB per client.
+  - The refresh after every save doesn't slow saving: 1 writer p50
+    2.2-2.3 ms, 20 writers 529-549 writes/s (Phase 2: 2.2-2.3 ms, 531-567).
+  - Outside calculator at a 1 s poll: kill switch in effect after 0.65 s;
+    with the server killed it kept answering 12; started without a server it
+    answered 7 (its default) and recovered by itself.
+  - Tests: 389 in the build (23 in the SDK, 51 in the server, one of them the
+    real SDK against the real server).

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Measures the server (docs/plan.md, Phase 2): config write latency, and the
-# snapshot's size and response time with 1,000 flags. Uses its own database,
+# snapshot's size and response time with 1,000 flags; and the SDK (Phase 3): its
+# memory, and how long a change takes to reach it. Uses its own database,
 # deleted at the end, in the Postgres from `make up`, and its own port.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,7 +12,7 @@ LOG=$(mktemp)
 COMPOSE=(docker compose -f deploy/compose.yaml)
 pg() { "${COMPOSE[@]}" exec -T postgres psql -q -U "${POSTGRES_USER:-flagpole}" -d postgres -c "$1"; }
 
-./gradlew -q :flagpole-server:bootJar
+./gradlew -q :flagpole-server:bootJar :flagpole-sdk-java:runtimeLibs
 pg "CREATE DATABASE $DB"
 server=""
 cleanup() {
@@ -34,5 +35,6 @@ for _ in $(seq 60); do
 done
 
 python3 -I scripts/measure_server.py "$PORT"
+"$JAVA" -cp "flagpole-sdk-java/build/runtime-libs/*" scripts/MeasureSdk.java "$PORT"
 echo "database size afterwards: $("${COMPOSE[@]}" exec -T postgres psql -U "${POSTGRES_USER:-flagpole}" \
   -d postgres -tAc "SELECT pg_size_pretty(pg_database_size('$DB') - pg_database_size('template1'))")"

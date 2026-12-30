@@ -6,6 +6,7 @@ import io.github.yashhkataria.flagpole.json.FlagJson;
 import io.github.yashhkataria.flagpole.server.store.FlagStore.FlagInEnvironment;
 import java.time.Duration;
 import java.util.List;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.node.ArrayNode;
@@ -26,9 +27,11 @@ public class ChangeEvents {
   public record Event(long seq, String flagKey, String payload) {}
 
   private final JdbcClient jdbc;
+  private final ApplicationEventPublisher publisher;
 
-  ChangeEvents(JdbcClient jdbc) {
+  ChangeEvents(JdbcClient jdbc, ApplicationEventPublisher publisher) {
     this.jdbc = jdbc;
+    this.publisher = publisher;
   }
 
   /** Logs a flag's new state. The caller holds the environment's lock. */
@@ -77,6 +80,7 @@ public class ChangeEvents {
             """)
         .params(rows.size(), project, env, rows.size(), rows.toString())
         .update();
+    publisher.publishEvent(new ChangeLogged());
   }
 
   /** Every environment of every project with its latest sequence number. */

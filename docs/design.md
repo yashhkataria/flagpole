@@ -51,11 +51,11 @@ flowchart LR
   end
   srv -->|flags, audit, change log| pg[("PostgreSQL")]
   srv <-->|change doorbell| redis[("Redis pub/sub")]
-  sdk["Java SDK inside<br/>demo-calculator"] -->|GET snapshot| sdkapi
+  sdk["Java SDK inside<br/>an app"] -->|GET snapshot| sdkapi
   stream -->|put / patch / delete| sdk
   sdk -->|evaluation counts| srv
   prom["Prometheus"] -->|scrape| srv
-  prom -->|scrape| demo["demo-calculator"]
+  prom -->|scrape| app["the app"]
   srv -->|guardrail queries| prom
 ```
 
@@ -109,7 +109,8 @@ bucket and reshuffle its rollouts. An environment that isn't listed is
 created disabled, serving `off` (for a string flag, its first variation).
 Versions are not part of the document. An export (and an import body) is
 `{"flags": [document, ...]}`; a seed file holds one document. Unknown fields are rejected, so a
-typo like `"enabld"` is an error instead of being ignored.
+typo like `"enabld"` is an error instead of being ignored. SDKs read
+more tolerantly (section 10).
 
 ### Example: the demo flag (`flags/calc-multiply.json`)
 ```json
@@ -193,8 +194,7 @@ match. A rule with no conditions matches everyone.
 
 ## 5. Context and operators
 
-A context is `{userId, attributes}`. Built-in attributes (the demo sends
-all of them):
+A context is `{userId, attributes}`. Built-in attributes:
 
 | Attribute | Type | Example |
 |---|---|---|
@@ -206,7 +206,9 @@ all of them):
 | `location` | `{lat, lon}` | `{"lat": 28.45, "lon": 77.02}` |
 
 Any other key in `attributes` is a custom attribute (string, number or
-boolean).
+boolean). In the SDK's context builder a value that makes no sense (a
+latitude of 200, a NaN) is left out instead of throwing, so it behaves like
+any missing attribute: a device with a broken GPS must not crash the app.
 
 | Operator | Applies to | Meaning |
 |---|---|---|
@@ -364,8 +366,17 @@ applied `seq`.
   drops messages while a subscriber is disconnected), a replica reads
   `change_events` of that project and environment with `seq > lastSeq` in
   order, applies them to its snapshot and pushes each one to its connected SSE clients.
-- The snapshot API serves the in-memory snapshot with `ETag: "<seq>"`, and
-  answers `304 Not Modified` to a matching `If-None-Match`.
+- The replica that saved a change also refreshes right after the commit, so
+  its SDKs don't wait for the 5 s poll. The refresh runs on a thread of its
+  own and rings while one is waiting are merged: a request that waited for
+  it would hold a database connection the refresh may need. Until Phase 5's
+  Redis message, other replicas catch up at their next poll.
+- The snapshot API serves the in-memory snapshot with
+  `ETag: "<seq>-<fingerprint>"` (8 bytes of the body's SHA-256), and answers
+  `304 Not Modified` to a matching `If-None-Match`. The number alone isn't
+  enough: a database that was reset or restored reuses numbers, and an app
+  would keep its old flags without noticing. A running server compares
+  numbers only, so restart it after restoring its database.
 
 ### SSE stream
 `GET /sdk/v1/projects/{project}/environments/{env}/stream`, `text/event-stream`, events with
@@ -451,18 +462,39 @@ EvaluationDetail<Boolean> detail = client.boolVariationDetail("calc-multiply", c
 client.onFlagChange("calc-multiply", change -> log.info("changed: {}", change));
 ```
 
-- **States:** `INITIALIZING` → `READY` (has data, stream up) ↔ `STALE`
-  (has data, stream down) ; `FAILED` (never got data). In every state the
-  variation methods return a value: flag data if any, else the default.
-- **Startup:** fetch the snapshot, wait up to `initTimeout`; on timeout,
-  start in `INITIALIZING`/`FAILED` and keep trying in the background.
-- **Streaming:** on by default. Reconnect with exponential backoff and
+Built in Phase 3 with polling only; streaming comes in Phase 5.
+
+- **States:** `INITIALIZING` (starting, no data yet) → `READY` (has data,
+  the last contact worked) ↔ `STALE` (has data, the last contact failed);
+  `FAILED` (no data after the startup wait, still trying; becomes `READY`
+  as soon as a download works). In every state the variation methods return
+  a value: flag data if any, else the default.
+- **Startup:** fetch the snapshot, wait up to `initTimeout` (default 5 s);
+  on timeout, return anyway in `FAILED` and keep trying in the background.
+  `build()` throws only for missing or impossible settings.
+- **Changes:** `onFlagChange` runs once per difference between two
+  downloads, after it is in effect, and not for the first download.
+  Listeners run on a thread of their own, one at a time, with at most 1,000
+  waiting: one that throws is logged, and one that hangs can't stop flags
+  (and kill switches) from updating.
+- **Tolerant reading:** an app can't be upgraded together with the server,
+  so the SDK skips fields it doesn't know, and a flag it can't use (an
+  unknown operator or serve type) falls back to the caller's default without
+  affecting other flags. So a new field may only be added if ignoring it is
+  safe; anything that changes who gets what must be a new operator, type or
+  serve kind, which old SDKs refuse.
+- **Streaming (Phase 5):** on by default. Reconnect with exponential backoff and
   full jitter (1 s → 30 s cap). While the stream is down, poll the
   snapshot every 30 s (with `If-None-Match`).
-- **Polling mode:** streaming off, poll every `pollInterval` (default 60 s).
+- **Polling mode:** streaming off, poll every `pollInterval` (default 60 s,
+  up to 10% sooner at random so that apps don't all call at once). After a
+  failure it retries after about 1 s, 2 s, 4 s up to 30 s, never slower than
+  `pollInterval`.
+- **Time limit:** `requestTimeout` (default 10 s) covers the whole download.
+  Java's own request timeout stops counting when the headers arrive (before
+  JDK 26), so a server that hangs mid-body would hang the poller.
 - **Threading:** variation methods are lock-free reads of an immutable
-  snapshot swapped atomically (`AtomicReference`); updates build a new
-  snapshot.
+  snapshot behind one `volatile` reference; updates build a new snapshot.
 - **Never throws** from variation methods, never blocks them on the network.
 - **Dependencies:** flagpole-core, flagpole-json (the flag model's JSON
   mapping, shared with the server so the two can't drift apart; it needs
@@ -470,6 +502,11 @@ client.onFlagChange("calc-multiply", change -> log.info("changed: {}", change));
   version Spring Boot 4 uses, so an app using both carries one Jackson) only.
   The build fails if anything else reaches the runtime classpath. Shading
   Jackson is an extra.
+- **Java version:** the SDK, flagpole-core and flagpole-json are compiled
+  for Java 21, so apps don't need the server's Java 25.
+- **Using it:** `make publish-local` puts the three libraries in `~/.m2`
+  for other projects on the same machine; a public repository comes in
+  Phase 5A.
 - `close()` stops the stream, the poller and the event flusher.
 
 ## 11. Dashboard and seed files
@@ -504,32 +541,35 @@ must be able to change flags, so seeds never overwrite an existing flag;
 `GET /export` writes the current state back in the same format, so flags
 can be reviewed and committed like code.
 
-## 12. Demo app: demo-calculator
+## 12. Test app: a calculator outside this repository
+
+The SDK is tested the way a customer would use it: by a small Spring Boot
+app in a folder of its own, not part of this repository, that imports
+`flagpole-sdk-java` as a library. Inside this build, Gradle would connect
+the modules directly and hide a wrong or missing dependency in what gets
+published.
 
 ```java
-int calculate(int a, int b, EvalContext ctx) {
-    return client.boolVariation("calc-multiply", ctx, false) ? a * b : a + b;
+long calculate(int a, int b, EvalContext ctx) {
+    return client.boolVariation("calc-multiply", ctx, false) ? (long) a * b : (long) a + b;
 }
 ```
 
-`GET /calculate?a=3&b=4` with headers `X-User-Id`, `X-App-Version`,
-`X-Platform`, `X-Country`, `X-City`, `X-Lat`, `X-Lon`:
+`GET /calculate?a=3&b=4`, with the user in the headers `X-User-Id`,
+`X-App-Version`, `X-Platform`, `X-Lat` and `X-Lon`, answers 7 or 12 and why.
+It is a throwaway: nothing here may depend on it. What must keep working is
+covered by this repository's own tests, which run the SDK against a fake
+server that misbehaves and against the real one.
 
-```json
-{"a": 3, "b": 4, "result": 12, "operation": "multiply",
- "flag": {"key": "calc-multiply", "variation": "on", "reason": "RULE_MATCH", "ruleId": "gurugram-pilot"}}
-```
-
-It exposes `demo_requests_total{operation, status}` and a latency
-histogram. A fault switch (`DEMO_MULTIPLY_ERROR_RATE`, default 0) makes the
-multiply path fail that fraction of requests, so Phase 6 can show a
-guardrail rolling a bad flag change back.
+For Phase 6 it gets metrics (`demo_requests_total{operation, status}`) and
+a fault switch (`DEMO_MULTIPLY_ERROR_RATE`) that makes the multiply path
+fail, so a guardrail has something to roll back.
 
 ## 13. Progressive rollouts and guardrails (Phase 6)
 
 A **rollout plan** on one flag environment: steps (e.g. 1%, 5%, 25%, 50%,
 100% of `on` in the fallthrough), a hold time per step, and an optional
-guardrail: a PromQL query and a threshold (e.g. the demo's multiply error
+guardrail: a PromQL query and a threshold (e.g. the calculator's multiply error
 rate above 5%).
 
 - A scheduler on every replica claims due plans with `SELECT ... FOR
@@ -578,7 +618,7 @@ code").
 | Bad flag change | Kill switch or audit history (revert); in a rollout plan, the guardrail |
 
 ## 16. Open questions
-- Number and JSON flag types: when the demo needs them.
+- Number and JSON flag types: when an app needs them.
 - Disk cache for the SDK's last snapshot (start with data even if the
   server is down at boot): extra.
 - An OpenFeature provider for the Java SDK: extra (OpenFeature is the CNCF

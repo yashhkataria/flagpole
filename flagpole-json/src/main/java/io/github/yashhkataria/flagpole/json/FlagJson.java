@@ -20,6 +20,7 @@ import io.github.yashhkataria.flagpole.core.model.Variation;
 import io.github.yashhkataria.flagpole.core.model.WeightedVariation;
 import io.github.yashhkataria.flagpole.core.validate.ValidationError;
 import io.github.yashhkataria.flagpole.json.ObjectReader.Problems;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -144,6 +145,44 @@ public final class FlagJson {
         in.map("attributes", (n, p) -> attribute(n, p, problems));
     problems.throwIfAny();
     return new EvalContext(userId, attributes);
+  }
+
+  /**
+   * What an SDK downloads. Tolerant where the other readers are strict, because an app can't be
+   * upgraded together with the server: fields it doesn't know are skipped, and a flag it can't read
+   * is returned with its problems, so only that flag falls back to the app's default.
+   *
+   * @throws InvalidJsonException if there is no list of flags at all
+   */
+  public static SdkSnapshot readSnapshot(byte[] json) {
+    JsonNode root = parse(json);
+    JsonNode seq = root.get("seq");
+    JsonNode list = root.get("flags");
+    if (seq == null || !seq.canConvertToLong() || list == null || !list.isArray()) {
+      throw new InvalidJsonException(
+          List.of(new ValidationError("", "not a flag snapshot: needs \"seq\" and \"flags\"")));
+    }
+    List<SdkFlag> flags = new ArrayList<>(list.size());
+    for (JsonNode node : list) {
+      JsonNode key = node.get("key");
+      if (key != null && key.isString()) { // without a key no app can ask for it
+        flags.add(sdkFlag(key.stringValue(), node));
+      }
+    }
+    return new SdkSnapshot(seq.longValue(), flags);
+  }
+
+  private static SdkFlag sdkFlag(String key, JsonNode node) {
+    Problems problems = Problems.ignoringUnknownFields();
+    ObjectReader in = ObjectReader.of(node, "", problems, Set.of());
+    int version = in.requiredInt("version");
+    int configVersion = in.requiredInt("configVersion");
+    Flag f = flag(in);
+    EnvironmentConfig config = config(in.raw("config"), "config", problems, configVersion);
+    return new SdkFlag(
+        new Flag(key, f.description(), f.type(), f.variations(), f.salt(), false, version),
+        config,
+        problems.list());
   }
 
   private static Flag flag(ObjectReader in) {

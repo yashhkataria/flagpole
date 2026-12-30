@@ -125,9 +125,11 @@ public final class Evaluator {
   }
 
   private static EvaluationResult error(FlagValue defaultValue, ErrorKind kind, PreparedFlag f) {
-    int flagVersion = f == null || f.flag() == null ? 0 : f.flag().version();
-    int configVersion = f == null || f.config() == null ? 0 : f.config().version();
     return new EvaluationResult(
-        defaultValue, null, new Reason.Error(kind), flagVersion, configVersion);
+        defaultValue,
+        null,
+        new Reason.Error(kind),
+        f == null ? 0 : f.flagVersion(),
+        f == null ? 0 : f.configVersion());
   }
 }

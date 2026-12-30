@@ -70,6 +70,17 @@ public final class PreparedFlag {
     }
   }
 
+  /**
+   * A flag its reader couldn't understand: evaluates to the caller's default with {@code ERROR
+   * MALFORMED_FLAG}.
+   *
+   * @param errors what was wrong; not empty
+   */
+  public static PreparedFlag unusable(
+      Flag flag, EnvironmentConfig config, List<ValidationError> errors) {
+    return malformed(flag, config, errors);
+  }
+
   private static PreparedFlag malformed(
       Flag flag, EnvironmentConfig config, List<ValidationError> errors) {
     return new PreparedFlag(flag, config, List.copyOf(errors), null, Map.of(), List.of(), null);
@@ -151,6 +162,16 @@ public final class PreparedFlag {
 
   public EnvironmentConfig config() {
     return config;
+  }
+
+  /** The flag's version, or 0 if there is no flag. */
+  public int flagVersion() {
+    return flag == null ? 0 : flag.version();
+  }
+
+  /** The configuration's version, or 0 if there is none. */
+  public int configVersion() {
+    return config == null ? 0 : config.version();
   }
 
   /** Why the flag can't be evaluated; empty for a valid flag. */

@@ -13,9 +13,10 @@ dependencies {
 }
 
 // The SDK runs inside other people's apps: it may depend on flagpole-core,
-// flagpole-json and Jackson only (design section 10). Anything else on its runtime classpath fails the build.
+// flagpole-json and Jackson only (design section 10). Anything else on its
+// runtime classpath fails the build.
 val verifySdkDependencies = tasks.register("verifySdkDependencies") {
-    description = "Fails if the SDK depends on anything but flagpole-core and Jackson."
+    description = "Fails if the SDK depends on anything but flagpole-core, flagpole-json and Jackson."
     group = "verification"
     val allowedGroups = setOf("tools.jackson", "tools.jackson.core", "com.fasterxml.jackson.core")
     val components = configurations.runtimeClasspath.map {
@@ -29,3 +30,9 @@ val verifySdkDependencies = tasks.register("verifySdkDependencies") {
     }
 }
 tasks.check { dependsOn(verifySdkDependencies) }
+
+// The SDK and everything it needs in one folder, for scripts/MeasureSdk.java.
+tasks.register<Sync>("runtimeLibs") {
+    from(tasks.jar, configurations.runtimeClasspath)
+    into(layout.buildDirectory.dir("runtime-libs"))
+}

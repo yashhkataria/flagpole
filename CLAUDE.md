@@ -3,18 +3,18 @@
 FlagPole is a feature flag service written in Java. Teams define flags with
 targeting rules (user id, app version, platform, location, percentage
 rollouts), change them from a dashboard, and applications evaluate them
-locally through an SDK that receives changes in real time. A demo
-"calculator" app adds two numbers when its flag is off and multiplies them
-when it is on.
+locally through an SDK that receives changes in real time. The SDK is
+tried out from a small calculator app that lives outside this repository
+and imports it as a library.
 
 Full design: docs/design.md. Phase plan: docs/plan.md. Follow them; ask
 before deviating, and update the design doc in the same change when a
 decision changes.
 
 ## Stack
-Java 25 (LTS). Gradle with the Kotlin DSL, the wrapper and a version
+Java 25 (LTS); the libraries apps import (core, json, sdk-java) target 21. Gradle with the Kotlin DSL, the wrapper and a version
 catalog (gradle/libs.versions.toml). Spring Boot, latest stable 4.x at
-scaffold time (server and demo only; check the current version, don't
+scaffold time (server only; check the current version, don't
 guess). PostgreSQL with Flyway migrations and Spring's JdbcClient (no JPA).
 Redis (Spring Data Redis, Lettuce) for pub/sub. Jackson 3 (tools.jackson) for JSON.
 Micrometer with the Prometheus registry. JUnit 6 (Jupiter), AssertJ, Testcontainers,
@@ -33,7 +33,6 @@ Base package: io.github.yashhkataria.flagpole
   files under src/main/resources/static/.
 - flagpole-sdk-java/: client library. Depends on flagpole-core,
   flagpole-json and Jackson only; uses the JDK's java.net.http.HttpClient.
-- demo-calculator/: Spring Boot demo app that uses the SDK.
 - flags/: seed flag files (JSON), provisioned at server startup.
 - testdata/bucketing-vectors.json: hash test vectors every SDK must pass.
 - deploy/: compose.yaml, kind/, k8s/, monitoring/.
@@ -79,7 +78,7 @@ notes.md entry is missing or incomplete; write it first.
 ## Commands
 Planned targets (add each one in the phase that needs it):
 make help | make tools | make up | make down | make test | make test-unit
-make bench | make server | make demo | make lint | make build
+make bench | make server | make publish-local | make lint | make build
 make kind-up | make kind-down | make deploy | make load | make experiment
 make failover | make e2e
 
@@ -90,5 +89,8 @@ locked write path with each version stored once plus change events and
 audit, admin API, seed files,
 export and import, in-memory snapshots with the SDK snapshot endpoint
 (`make server`, `make demo-api`, `make measure`).
-Next: Phase 3 (Java SDK and calculator demo), not started. Phase 5A
+Phase 3 (Java SDK) done: polling SDK that never breaks its app, tolerant
+reading, refresh right after a save, `make publish-local`, tried from a
+calculator outside this repository (~/Desktop/flagpole-calculator, no git).
+Next: Phase 4 (dashboard), not started. Phase 5A
 (login, roles, SDK keys) must be done before anyone outside gets access.

@@ -27,9 +27,13 @@ public sealed interface AttributeValue {
   /** A point on Earth in decimal degrees. */
   record LocationAttr(double lat, double lon) implements AttributeValue {
     public LocationAttr {
-      if (!(lat >= -90 && lat <= 90) || !(lon >= -180 && lon <= 180)) {
+      if (!isValid(lat, lon)) {
         throw new IllegalArgumentException("not a valid location: " + lat + ", " + lon);
       }
+    }
+
+    static boolean isValid(double lat, double lon) {
+      return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
     }
   }
 }

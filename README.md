@@ -3,14 +3,13 @@
 FlagPole is a feature flag service written in Java. Teams define flags with
 targeting rules (user id, app version, platform, location, percentage
 rollouts), change them from a dashboard, and applications evaluate them
-locally through an SDK that receives changes in real time. A demo
-calculator adds two numbers when its flag is off and multiplies them when
-it is on. See [docs/design.md](docs/design.md) for the design and
+locally through an SDK. See [docs/design.md](docs/design.md) for the design and
 [docs/plan.md](docs/plan.md) for the build plan.
 
-> Status: Phase 2 done: the server stores flags in PostgreSQL and manages
-> them over HTTP. The SDK and demo app come next (Phase 3), then the
-> dashboard (Phase 4).
+> Status: Phase 3 done: the server stores flags and manages them over HTTP,
+> and apps follow them through the Java SDK, which checks for changes in the
+> background. The dashboard comes next (Phase 4), then real-time updates
+> (Phase 5).
 
 ## Quick start
 
@@ -22,6 +21,7 @@ make tools   # check required tools
 make up      # start PostgreSQL and Redis (deploy/compose.yaml), wait until healthy
 make server  # run the server on http://127.0.0.1:8080 (in its own terminal)
 make demo-api # with the server running: a flag's whole life with curl
+make publish-local # put the SDK in ~/.m2 for other projects on this machine
 make test    # run all tests (needs Docker; `make test-unit` doesn't)
 make build   # compile, check formatting, run all checks, build jars
 make bench   # evaluation benchmarks (JMH, about 3 minutes)
@@ -38,7 +38,6 @@ make down    # stop PostgreSQL and Redis
 | `flagpole-json` | The flag model's JSON mapping, shared by the server and the SDK. |
 | `flagpole-server` | Spring Boot service: admin API, snapshot API, SSE stream, dashboard. |
 | `flagpole-sdk-java` | Client library. Depends only on `flagpole-core`, `flagpole-json` and Jackson (the build enforces it). |
-| `demo-calculator` | Spring Boot demo app that uses the SDK. |
 
 ## The admin API
 
@@ -66,6 +65,42 @@ yet, in the `default` project. It never overwrites one. The files are
 optional: flags are normally created through the API or the dashboard.
 
 There is no login yet, so keep the server on localhost (Phase 5A adds it).
+
+## Using the SDK in your app
+
+Needs Java 21 or newer. Until it is published (Phase 5A), run
+`make publish-local` here first, then in your app's `build.gradle.kts`:
+
+```kotlin
+repositories {
+    mavenLocal { content { includeGroup("io.github.yashhkataria.flagpole") } }
+    mavenCentral()
+}
+dependencies {
+    implementation("io.github.yashhkataria.flagpole:flagpole-sdk-java:0.1.0-SNAPSHOT")
+}
+```
+
+Create one client when the app starts, share it, and close it at the end:
+
+```java
+FlagPoleClient flags = FlagPoleClient.builder()
+    .baseUrl("http://127.0.0.1:8080").project("default").environment("dev")
+    .pollInterval(Duration.ofSeconds(5))   // default 60 s
+    .build();                              // waits up to 5 s for the first flags
+
+EvalContext user = EvalContext.builder("user-42")
+    .platform("android").appVersion("5.12.0").build();
+
+long result = flags.boolVariation("calc-multiply", user, false) ? a * b : a + b;
+```
+
+The last argument is the answer when there is no other: the flag doesn't
+exist, or the server couldn't be reached yet. Checking a flag never throws
+and never waits for the network. If the server goes down, the app keeps the
+last flags it had (`flags.state()` says `STALE`). `boolVariationDetail`
+also says why, and `onFlagChange` tells you when a flag changes. More:
+[design section 10](docs/design.md#10-java-sdk).
 
 ## The evaluation engine
 
@@ -105,8 +140,6 @@ All configuration is through environment variables.
 | `FLAGPOLE_SNAPSHOT_REFRESH_INTERVAL` | `5s` | flagpole-server (how often it catches up from the change log) |
 | `FLAGPOLE_EVENT_RETENTION` | `7d` | flagpole-server (how long change events are kept) |
 | `FLAGPOLE_EVENT_CLEANUP_INTERVAL` | `1h` | flagpole-server |
-| `DEMO_PORT` | `8081` | demo-calculator |
-| `DEMO_ADDRESS` | `127.0.0.1` | demo-calculator |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `flagpole` | deploy/compose.yaml, flagpole-server |
 | `POSTGRES_PORT` | `5432` | deploy/compose.yaml (host port), flagpole-server |
 | `REDIS_PORT` | `6379` | deploy/compose.yaml (host port) |

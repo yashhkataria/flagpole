@@ -11,7 +11,8 @@ import org.springframework.context.annotation.Import;
 
 /**
  * The whole server against a real Postgres. Classes share one server and database, so each test
- * works in a project of its own (see {@link TestApi#newProject}). Snapshots are refreshed by hand.
+ * works in a project of its own (see {@link TestApi#newProject}). Snapshots follow saves but don't
+ * poll; a test that needs one up to date refreshes it.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)

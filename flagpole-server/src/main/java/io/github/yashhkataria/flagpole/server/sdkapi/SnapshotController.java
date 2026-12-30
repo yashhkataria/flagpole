@@ -31,7 +31,7 @@ class SnapshotController {
             .orElseThrow(
                 () -> ApiException.notFound("environment " + env + " in project " + project));
     return ResponseEntity.ok()
-        .eTag("\"" + snapshot.seq() + "\"")
+        .eTag(snapshot.etag())
         .cacheControl(CacheControl.noCache())
         .contentType(MediaType.APPLICATION_JSON)
         .body(snapshot.body());

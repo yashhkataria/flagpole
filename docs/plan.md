@@ -13,7 +13,7 @@ Section numbers refer to docs/design.md.
 **Build**
 - Gradle multi-module build (Kotlin DSL, wrapper, version catalog):
   `flagpole-core`, `flagpole-server`, `flagpole-sdk-java`,
-  `demo-calculator`. Java 25 toolchain. Look up the latest stable Spring
+  `demo-calculator` (taken out again in Phase 3). Java 25 toolchain. Look up the latest stable Spring
   Boot 4.x and Gradle versions; don't guess.
 - `deploy/compose.yaml` with PostgreSQL and Redis (pinned image tags,
   health checks, named volumes).
@@ -117,7 +117,7 @@ locking, and where each is used here.
 
 ---
 
-## Phase 3: Java SDK (polling) and the calculator demo
+## Phase 3: Java SDK (polling), tested from an outside app
 
 **Goal:** an app changes behaviour when a flag changes, with no redeploy.
 
@@ -126,23 +126,22 @@ locking, and where each is used here.
   `*VariationDetail`, `onFlagChange`, states, init timeout, polling with
   `If-None-Match`, atomic snapshot swap, `close()` (design section 10;
   streaming comes in Phase 5).
-- `demo-calculator` (design section 12): `/calculate`, context from
-  headers, response with operation and reason, its own metrics, the fault
-  switch.
-- `make demo`.
+- Server: refresh right after a save; an ETag that depends on the content.
+- `make publish-local`: the SDK as a library other projects can import.
+- A calculator outside this repository that imports it (design section 12).
 
-**Tests:** SDK against a stubbed server (JDK `HttpServer` in tests):
-defaults while the server is down, `STALE` keeps old data, `304` handling,
-no exceptions from variation methods, change listeners fire once per
-change. Demo: add vs multiply for each targeting path (target, each rule,
-fallthrough, kill switch).
+**Tests:** SDK against a fake server (JDK `HttpServer` in tests): defaults
+while the server is down, `STALE` keeps old data, `304` handling, a server
+that hangs or sends nonsense, no exceptions from variation methods, change
+listeners fire once per change. SDK against the real server: each targeting
+path (target, each rule, fallthrough, kill switch).
 
-**Done when:** changing `calc-multiply` with curl flips `/calculate` from
-7 to 12 within one poll interval, and stopping the server doesn't break
-the demo.
+**Done when:** changing `calc-multiply` with curl flips the outside app's
+`/calculate` from 7 to 12 within one poll interval, and stopping the server
+doesn't break it.
 
-**Measure:** time from the admin write to the demo's change at a 1 s
-poll; SDK memory with 1,000 flags.
+**Measure:** time from the admin write to the SDK's change at a 1 s poll;
+SDK memory with 1,000 flags.
 
 **Interview angle:** why evaluate locally instead of calling the server
 per check; designing an SDK that can never take down its host.
@@ -194,7 +193,7 @@ one older than retention gets a `put`; duplicate events are ignored; with
 Redis stopped, changes still arrive within 5 s; killing a replica moves
 its clients to the other with nothing missed.
 
-**Done when:** the demo changes within about a second of a dashboard
+**Done when:** an app changes within about a second of a dashboard
 click, through a replica restart.
 
 **Measure:** propagation p50/p99 (commit → SDK applied) with 1 and 100
@@ -239,7 +238,8 @@ why SDK keys are scoped and stored hashed.
 **Goal:** "ramp this flag to 100% over an hour, and undo it automatically
 if errors rise."
 
-**Build:** rollout plans (design section 13): table and Flyway migration,
+**Build:** metrics and a fault switch in the outside calculator (design
+section 12); rollout plans (design section 13): table and Flyway migration,
 API to create/pause/resume/abort, scheduler with `FOR UPDATE SKIP LOCKED`,
 each step as an ordinary audited write, the Prometheus guardrail, plan
 state and history in the dashboard; manual edits pause the plan.
@@ -283,9 +283,9 @@ the counter-first-sample lesson from CanaryGuard.
 **Goal:** measured numbers from a realistic deployment.
 
 **Build:** kind cluster config; manifests for the server (2 replicas,
-PodDisruptionBudget, probes, preStop), demo app, Postgres and Redis;
+PodDisruptionBudget, probes, preStop), an app that uses the SDK (to be decided then), Postgres and Redis;
 kube-prometheus-stack; k6 scripts: thousands of SSE clients plus steady
-dashboard writes, and calculator traffic; experiment scripts writing CSV
+dashboard writes, and traffic to that app; experiment scripts writing CSV
 rows; a failover script that kills a replica mid-stream.
 
 **Done when:** `make kind-up deploy experiment failover` works from a

@@ -28,6 +28,13 @@ class SnapshotTest {
     assertThat(start.apply(List.of(new Event(6, "aa", "9"), new Event(8, "aa", "9")))).isNull();
   }
 
+  @Test
+  void theEtagDependsOnTheContentNotOnlyTheNumber() {
+    assertThat(start.etag())
+        .isEqualTo(new Snapshot(5, new TreeMap<>(Map.of("aa", "1", "bb", "2"))).etag())
+        .isNotEqualTo(new Snapshot(5, new TreeMap<>(Map.of("aa", "1", "bb", "3"))).etag());
+  }
+
   private static String text(Snapshot s) {
     return new String(s.body(), StandardCharsets.UTF_8);
   }

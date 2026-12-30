@@ -59,7 +59,11 @@ public record EvalContext(String userId, Map<String, AttributeValue> attributes)
     return new Builder(userId);
   }
 
-  /** Builds a context; built-in attributes have their own setters. */
+  /**
+   * Builds a context; built-in attributes have their own setters. Never throws: a value that makes
+   * no sense (a latitude of 200, a NaN) is left out, so conditions on it are false, as for any
+   * missing attribute. An app must not fail because a device reported a bad location.
+   */
   public static final class Builder {
     private final String userId;
     private final Map<String, AttributeValue> attributes = new HashMap<>();
@@ -85,8 +89,7 @@ public record EvalContext(String userId, Map<String, AttributeValue> attributes)
     }
 
     public Builder location(double lat, double lon) {
-      attributes.put(LOCATION, new LocationAttr(lat, lon));
-      return this;
+      return put(LOCATION, LocationAttr.isValid(lat, lon) ? new LocationAttr(lat, lon) : null);
     }
 
     public Builder attribute(String name, String value) {
@@ -94,7 +97,7 @@ public record EvalContext(String userId, Map<String, AttributeValue> attributes)
     }
 
     public Builder attribute(String name, double value) {
-      return put(name, new NumberAttr(value));
+      return put(name, Double.isFinite(value) ? new NumberAttr(value) : null);
     }
 
     public Builder attribute(String name, boolean value) {

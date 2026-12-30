@@ -5,4 +5,4 @@ dependencyResolutionManagement {
     repositories { mavenCentral() }
 }
 
-include("flagpole-core", "flagpole-json", "flagpole-sdk-java", "flagpole-server", "demo-calculator")
+include("flagpole-core", "flagpole-json", "flagpole-sdk-java", "flagpole-server")

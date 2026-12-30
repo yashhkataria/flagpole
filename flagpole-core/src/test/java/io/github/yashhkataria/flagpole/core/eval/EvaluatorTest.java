@@ -488,4 +488,16 @@ class EvaluatorTest {
       }
     }
   }
+
+  @Test
+  void aContextLeavesOutValuesThatMakeNoSense() {
+    EvalContext ctx =
+        EvalContext.builder("u")
+            .location(200, 77.03)
+            .attribute("age", Double.NaN)
+            .attribute(null, "x")
+            .platform(null)
+            .build();
+    assertThat(ctx.attributes()).containsOnlyKeys("userId");
+  }
 }

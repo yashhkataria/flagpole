@@ -4,6 +4,9 @@ plugins {
 }
 
 val javaVersion = 25
+// Modules that run inside other people's apps support an older Java than the server.
+val libraryJavaVersion = 21
+val libraries = setOf("flagpole-core", "flagpole-json", "flagpole-sdk-java")
 val unitOnly = providers.gradleProperty("unitOnly").isPresent
 val googleJavaFormatVersion = libs.versions.google.java.format.get()
 
@@ -22,7 +25,7 @@ subprojects {
 
     tasks.withType<JavaCompile>().configureEach {
         options.encoding = "UTF-8"
-        options.release = javaVersion
+        options.release = if (project.name in libraries) libraryJavaVersion else javaVersion
         options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror", "-parameters"))
     }
 
@@ -39,6 +42,17 @@ subprojects {
             trimTrailingWhitespace()
             endWithNewline()
         }
+    }
+}
+
+// The SDK and the two libraries it brings along can be used from other projects.
+// `make publish-local` puts them in ~/.m2; a public repository comes in Phase 5A.
+configure(subprojects.filter { it.name in libraries }) {
+    apply(plugin = "java-library")
+    apply(plugin = "maven-publish")
+    extensions.configure<JavaPluginExtension> { withSourcesJar() }
+    extensions.configure<PublishingExtension> {
+        publications { register<MavenPublication>("library") { from(components["java"]) } }
     }
 }
 

@@ -25,7 +25,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * This replica's in-memory snapshots (design section 8). They follow Postgres through the change
- * log, and keep being served when Postgres is down.
+ * log: right after a commit on this replica, and every few seconds as a safety net. They keep being
+ * served when Postgres is down.
  */
 @Component
 @Order(2) // after the seed files

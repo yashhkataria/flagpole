@@ -1,6 +1,7 @@
 package io.github.yashhkataria.flagpole.server.store;
 
 import java.util.List;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -15,9 +16,11 @@ public class ProjectStore {
   public record Environment(String id, String name) {}
 
   private final JdbcClient jdbc;
+  private final ApplicationEventPublisher publisher;
 
-  ProjectStore(JdbcClient jdbc) {
+  ProjectStore(JdbcClient jdbc, ApplicationEventPublisher publisher) {
     this.jdbc = jdbc;
+    this.publisher = publisher;
   }
 
   public List<Project> list() {
@@ -38,6 +41,7 @@ public class ProjectStore {
     jdbc.sql("INSERT INTO environments (project_key, env_id, name) VALUES (?, ?, ?)")
         .params(project, environment.id(), environment.name())
         .update();
+    publisher.publishEvent(new ChangeLogged()); // SDKs can connect to it straight away
   }
 
   /** A project's environments; empty means the project doesn't exist. */

@@ -68,8 +68,8 @@ evaluate yash ios
 step "History, newest first"
 call GET "$API/demo/flags/$FLAG/audit" | jq -c '.[] | {action, env, fromVersion, toVersion, actor, at}'
 
-step "What an app's SDK downloads (up to 5 s behind)"
-sleep 6
+step "What an app's SDK downloads (updated right after each save)"
+sleep 1
 call GET "$SERVER/sdk/v1/projects/demo/environments/dev/flags" \
   | jq -c --arg k "$FLAG" '{seq, flag: (.flags[] | select(.key == $k) | {key, version, configVersion})}'
 

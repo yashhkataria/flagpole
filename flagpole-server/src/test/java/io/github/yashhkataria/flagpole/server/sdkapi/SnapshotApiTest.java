@@ -8,12 +8,16 @@ import io.github.yashhkataria.flagpole.json.FlagJson;
 import io.github.yashhkataria.flagpole.server.IntegrationTest;
 import io.github.yashhkataria.flagpole.server.TestApi;
 import io.github.yashhkataria.flagpole.server.store.ChangeEvents;
+import io.github.yashhkataria.flagpole.server.store.FlagStore;
 import java.time.Duration;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -25,19 +29,40 @@ class SnapshotApiTest {
   @Autowired MockMvcTester mvc;
   @Autowired Snapshots snapshots;
   @Autowired ChangeEvents events;
+  @Autowired FlagStore flags;
+  @Autowired PlatformTransactionManager transactions;
   @Autowired JdbcClient jdbc;
 
   @Test
-  void followsChangesAndAnswers304WhenNothingChanged() {
+  void savesReachTheSnapshotWithoutWaitingForThePoll() {
+    String p = api.projectWithFlag(); // the poll is an hour away in tests
+    await(() -> snapshots.get(projectOf(p), "dev").filter(s -> s.seq() == 1).isPresent());
+    json(api.send(HttpMethod.PUT, p + DEV, serving("on"), 1));
+    await(() -> snapshots.get(projectOf(p), "dev").orElseThrow().seq() == 2);
+    assertThat(api.get(sdk(p)).at("/flags/0/config/enabled").booleanValue()).isTrue();
+  }
+
+  @Test
+  void answers304OnlyWhenTheContentIsTheSame() {
     String p = api.projectWithFlag();
     String url = sdk(p);
-    assertThat(mvc.get().uri(url)).hasStatus(404); // not picked up yet
     snapshots.refresh();
-    JsonNode first = api.get(url);
-    assertThat(first.at("/seq").longValue()).isEqualTo(1);
-    assertThat(first.at("/flags/0/config/enabled").booleanValue()).isFalse();
-    assertThat(mvc.get().uri(url)).hasHeader("ETag", "\"1\"");
-    assertThat(mvc.get().uri(url).header("If-None-Match", "\"1\"")).hasStatus(304);
+    assertThat(api.get(url).at("/seq").longValue()).isEqualTo(1);
+    String etag = mvc.get().uri(url).exchange().getResponse().getHeader("ETag");
+    assertThat(etag).startsWith("\"1-");
+    assertThat(mvc.get().uri(url).header("If-None-Match", etag)).hasStatus(304);
+    // The same change number from another life of the database.
+    assertThat(mvc.get().uri(url).header("If-None-Match", "\"1-0011223344556677\"")).hasStatus(200);
+    json(api.send(HttpMethod.PUT, p + DEV, serving("on"), 1));
+    snapshots.refresh();
+    assertThat(mvc.get().uri(url).header("If-None-Match", etag)).hasStatus(200);
+  }
+
+  @Test
+  void replayingChangesGivesTheSameBytesAsLoadingEverything() {
+    String p = api.projectWithFlag();
+    Snapshots replica = replica();
+    replica.refresh();
 
     // Two changes before one refresh: replaying must give each change its own version.
     json(api.send(HttpMethod.PATCH, p + "/flags/new-checkout", "{\"description\":\"x\"}", 1));
@@ -46,9 +71,8 @@ class SnapshotApiTest {
         .extracting(e -> FlagJson.parse(e.payload()))
         .extracting(e -> e.at("/version").intValue() + "/" + e.at("/configVersion").intValue())
         .containsExactly("2/1", "2/2");
-    snapshots.refresh();
-    assertThat(mvc.get().uri(url).header("If-None-Match", "\"1\"")).hasStatus(200);
-    JsonNode second = api.get(url);
+    replica.refresh();
+    JsonNode second = body(replica, p);
     assertThat(second.at("/flags/0/configVersion").intValue()).isEqualTo(2);
 
     // Replaying changes and loading from the tables must agree, byte for byte: replicas share
@@ -57,8 +81,8 @@ class SnapshotApiTest {
     jdbc.sql("UPDATE environments SET sequence = sequence + 5000 WHERE project_key = ?")
         .param(projectOf(p))
         .update();
-    snapshots.refresh();
-    JsonNode reloaded = api.get(url);
+    replica.refresh();
+    JsonNode reloaded = body(replica, p);
     assertThat(reloaded.at("/seq").longValue()).isEqualTo(seq + 5000);
     assertThat(reloaded.at("/flags")).isEqualTo(second.at("/flags"));
     assertThat(reloaded.at("/flags").toString()).isEqualTo(second.at("/flags").toString());
@@ -76,7 +100,8 @@ class SnapshotApiTest {
   @Test
   void reloadsWhenTheChangesItMissedWereCleanedUp() {
     String p = api.projectWithFlag();
-    snapshots.refresh();
+    Snapshots replica = replica();
+    replica.refresh();
     json(api.send(HttpMethod.PUT, p + DEV, serving("on"), 1));
     json(api.send(HttpMethod.PUT, p + DEV, serving("off"), 2));
     // Change 2 is 8 days old and gets deleted; change 3 is recent and stays.
@@ -87,10 +112,27 @@ class SnapshotApiTest {
         .update();
     assertThat(events.deleteOlderThan(Duration.ofDays(7), 100)).isEqualTo(1);
 
-    snapshots.refresh();
-    JsonNode body = api.get(sdk(p));
+    replica.refresh();
+    JsonNode body = body(replica, p);
     assertThat(body.at("/seq").longValue()).isEqualTo(3);
     assertThat(body.at("/flags/0/configVersion").intValue()).isEqualTo(3);
+  }
+
+  /** Another replica's snapshots: no save on this one refreshes them, only the test does. */
+  private Snapshots replica() {
+    return new Snapshots(events, flags, transactions);
+  }
+
+  private static JsonNode body(Snapshots replica, String path) {
+    return FlagJson.parse(replica.get(projectOf(path), "dev").orElseThrow().body());
+  }
+
+  private static void await(BooleanSupplier condition) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while (!condition.getAsBoolean()) {
+      assertThat(System.nanoTime()).as("gave up waiting").isLessThan(deadline);
+      LockSupport.parkNanos(Duration.ofMillis(5).toNanos());
+    }
   }
 
   private static String projectOf(String path) {

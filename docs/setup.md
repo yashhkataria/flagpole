@@ -36,6 +36,12 @@ flag through its life. The integration tests start their own throwaway
 Postgres with Testcontainers, so `make test` needs Docker running but not
 `make up`. `make test-unit` runs only the tests that don't need Docker.
 
+## Trying the SDK from another app
+
+`make publish-local` puts the SDK in `~/.m2`; the README shows how an app
+imports it. Run it again after changing the SDK, then rebuild the app.
+`make measure` measures the server and the SDK in a throwaway database.
+
 ## Formatting
 
 Java code follows google-java-format, checked by Spotless as part of

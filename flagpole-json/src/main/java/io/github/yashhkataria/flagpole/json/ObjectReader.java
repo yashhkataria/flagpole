@@ -20,6 +20,25 @@ public final class ObjectReader {
   public static final class Problems {
     private static final int MAX = 100;
     private final List<ValidationError> list = new ArrayList<>();
+    private final boolean ignoreUnknownFields;
+
+    /** For documents people write: an unknown field is probably a typo, so it's a problem. */
+    public Problems() {
+      this(false);
+    }
+
+    private Problems(boolean ignoreUnknownFields) {
+      this.ignoreUnknownFields = ignoreUnknownFields;
+    }
+
+    /** For what SDKs download: an unknown field comes from a newer server, so it's skipped. */
+    static Problems ignoringUnknownFields() {
+      return new Problems(true);
+    }
+
+    List<ValidationError> list() {
+      return List.copyOf(list);
+    }
 
     public void add(String path, String message) {
       if (list.size() < MAX) {
@@ -50,7 +69,8 @@ public final class ObjectReader {
       problems.add(path, "must be an object, got " + describe(node));
       return null;
     }
-    for (var field : node.properties()) {
+    for (var field :
+        problems.ignoreUnknownFields ? Set.<Map.Entry<String, JsonNode>>of() : node.properties()) {
       if (!known.contains(field.getKey())) {
         problems.add(join(path, field.getKey()), "unknown field");
       }
