@@ -6,7 +6,6 @@ import io.github.yashhkataria.flagpole.core.model.AttributeValue.LocationAttr;
 import io.github.yashhkataria.flagpole.core.model.AttributeValue.NumberAttr;
 import io.github.yashhkataria.flagpole.core.model.AttributeValue.StringAttr;
 import io.github.yashhkataria.flagpole.core.model.Condition;
-import io.github.yashhkataria.flagpole.core.model.EvalContext;
 import io.github.yashhkataria.flagpole.core.operator.Geo;
 import io.github.yashhkataria.flagpole.core.operator.Numbers;
 import io.github.yashhkataria.flagpole.core.operator.Operator;
@@ -14,7 +13,6 @@ import io.github.yashhkataria.flagpole.core.operator.SemVer;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /** A condition with its values parsed once (design section 4, "prepare once"). */
@@ -34,10 +32,6 @@ sealed interface ConditionMatcher {
   static ConditionMatcher of(Condition c) {
     Operator op = Operator.fromName(c.operator());
     List<String> values = c.values();
-    if (EvalContext.COUNTRY.equals(c.attribute())
-        && (op.family() == Operator.Family.EQUALITY || op.family() == Operator.Family.STRING)) {
-      values = values.stream().map(v -> v.toUpperCase(Locale.ROOT)).toList();
-    }
     return switch (op.family()) {
       case EQUALITY -> In.of(values);
       case STRING -> new StringTest(op, values.toArray(String[]::new));

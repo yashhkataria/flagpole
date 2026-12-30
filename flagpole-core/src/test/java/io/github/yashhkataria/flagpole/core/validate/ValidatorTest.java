@@ -18,6 +18,7 @@ import io.github.yashhkataria.flagpole.core.model.FlagValue.StringValue;
 import io.github.yashhkataria.flagpole.core.model.Rule;
 import io.github.yashhkataria.flagpole.core.model.Serve;
 import io.github.yashhkataria.flagpole.core.model.Serve.ServeRollout;
+import io.github.yashhkataria.flagpole.core.model.Serve.ServeVariation;
 import io.github.yashhkataria.flagpole.core.model.Variation;
 import io.github.yashhkataria.flagpole.core.model.WeightedVariation;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ValidatorTest {
 
@@ -243,11 +245,6 @@ class ValidatorTest {
             "fallthrough.rollout",
             "must not be empty"),
         badCfg(
-            "bucketBy location",
-            config(new ServeRollout(List.of(new WeightedVariation("on", 100_000)), "location")),
-            "fallthrough.bucketBy",
-            "must name a string attribute"),
-        badCfg(
             "blank bucketBy",
             config(new ServeRollout(List.of(new WeightedVariation("on", 100_000)), " ")),
             "fallthrough.bucketBy",
@@ -291,17 +288,43 @@ class ValidatorTest {
             "values[2]",
             "above 0"),
         badCond(
-            "in on location", cond("location", "in", "x"), "operator", "can't apply to location"),
-        badCond(
-            "radius on a string attribute",
-            cond("city", "withinRadiusKm", "28", "77", "10"),
+            "a number comparison on the user id",
+            cond("userId", "lt", "5"),
             "operator",
-            "needs a location, but city is a string"),
+            "can't apply to userId, which is text"),
         badCond(
-            "lt on appVersion suggests semver",
-            cond("appVersion", "lt", "5"),
+            "a radius on the user id",
+            cond("userId", "withinRadiusKm", "28", "77", "10"),
             "operator",
-            "use the semver operators"));
+            "can't apply to userId, which is text"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"city", "location", "appVersion", "plan", "Store ID", "\u0936\u0939\u0930"})
+  void anyAttributeNameWorksWithAnyComparison(String name) {
+    for (Condition c :
+        List.of(
+            cond(name, "in", "x"),
+            cond(name, "startsWith", "x"),
+            cond(name, "gte", "5"),
+            cond(name, "semverGte", "5.0.0"),
+            cond(name, "withinRadiusKm", "28", "77", "10"))) {
+      EnvironmentConfig config =
+          new EnvironmentConfig(
+              true,
+              "off",
+              Map.of(),
+              List.of(
+                  new Rule(
+                      "r1",
+                      null,
+                      List.of(c),
+                      new ServeRollout(List.of(new WeightedVariation("on", 100_000)), name))),
+              new ServeVariation("off"),
+              1);
+      assertThat(Validator.validate(demoFlag(), config)).isEmpty();
+    }
   }
 
   @ParameterizedTest(name = "{0}")

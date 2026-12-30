@@ -7,6 +7,11 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          no-cache: true # browsers ask whether the dashboard's files changed
   datasource:
     url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:flagpole}
     username: ${POSTGRES_USER:flagpole}

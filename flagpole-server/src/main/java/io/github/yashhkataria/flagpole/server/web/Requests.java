@@ -5,6 +5,9 @@ import io.github.yashhkataria.flagpole.json.FlagJson;
 import io.github.yashhkataria.flagpole.server.audit.Change;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.MDC;
@@ -44,10 +47,26 @@ public final class Requests {
   /** Who is making this change, for the audit log. */
   public static Change change(String actorHeader) {
     // AUTH: the actor becomes the signed-in user (Phase 5A).
-    String actor = actorHeader == null || actorHeader.isBlank() ? "anonymous" : actorHeader.trim();
+    String actor =
+        actorHeader == null || actorHeader.isBlank() ? "anonymous" : utf8(actorHeader).trim();
     if (actor.length() > MAX_ACTOR_LENGTH) {
       throw ApiException.badRequest("X-Actor is longer than " + MAX_ACTOR_LENGTH + " characters");
     }
     return new Change(actor, MDC.get(RequestIdFilter.MDC_KEY));
+  }
+
+  /**
+   * Servers read header bytes as ISO-8859-1, but the dashboard and curl send names in UTF-8. Text
+   * that isn't valid UTF-8 is kept as it was read.
+   */
+  private static String utf8(String header) {
+    try {
+      return StandardCharsets.UTF_8
+          .newDecoder()
+          .decode(ByteBuffer.wrap(header.getBytes(StandardCharsets.ISO_8859_1)))
+          .toString();
+    } catch (CharacterCodingException e) {
+      return header;
+    }
   }
 }

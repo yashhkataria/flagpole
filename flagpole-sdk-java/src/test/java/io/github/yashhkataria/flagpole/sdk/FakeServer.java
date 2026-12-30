@@ -6,6 +6,10 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,6 +31,11 @@ final class FakeServer implements AutoCloseable {
   final AtomicInteger notModified = new AtomicInteger();
   volatile Mode mode = Mode.OK;
   volatile String path;
+
+  /** Everything received: request line, headers and body of each request. */
+  final List<String> received = new CopyOnWriteArrayList<>();
+
+  final Set<String> headerNames = ConcurrentHashMap.newKeySet();
 
   private final HttpServer server;
   private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
@@ -57,6 +66,14 @@ final class FakeServer implements AutoCloseable {
     try (exchange) {
       requests.incrementAndGet();
       path = exchange.getRequestURI().getRawPath();
+      headerNames.addAll(exchange.getRequestHeaders().keySet());
+      received.add(
+          exchange.getRequestMethod()
+              + " "
+              + exchange.getRequestURI()
+              + " "
+              + exchange.getRequestHeaders().entrySet()
+              + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
       String current = body;
       String etag = "\"" + Integer.toHexString(current.hashCode()) + "\"";
       switch (mode) {

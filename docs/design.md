@@ -18,8 +18,10 @@ evaluates flags **locally in memory** (no network call per check) and
 receives changes over a stream within about a second.
 
 ### Goals
-- Targeting by user id, app version, platform, country and city, location
-  (radius), and percentage rollouts that are sticky per user.
+- Targeting by user id and by any attribute the app chooses to pass (city,
+  plan, app version, location, ...), and percentage rollouts that are sticky
+  per user.
+- Who an app's users are never leaves the app.
 - A static web dashboard to view and change flags, test a context and see
   the audit history.
 - Flag changes reach every connected SDK quickly, with no missed updates,
@@ -194,19 +196,30 @@ match. A rule with no conditions matches everyone.
 
 ## 5. Context and operators
 
-A context is `{userId, attributes}`. Built-in attributes:
+A context is `{userId, attributes}`. **The attributes' names belong to the
+app.** FlagPole offers no list and gives no name a meaning: an app passes
+`city`, `plan` or `storeId`, and its rules use the same names. A fixed list
+would mean that whoever needs one more attribute has to ask us first.
 
-| Attribute | Type | Example |
-|---|---|---|
-| `userId` | string | `"user-42"` |
-| `appVersion` | semver string | `"5.12.0"` |
-| `platform` | string | `"android"`, `"ios"`, `"web"` |
-| `country` | ISO 3166-1 alpha-2 | `"IN"` |
-| `city` | string | `"Gurugram"` |
-| `location` | `{lat, lon}` | `{"lat": 28.45, "lon": 77.02}` |
+Only the *kind* of a value is known, because comparing needs it:
 
-Any other key in `attributes` is a custom attribute (string, number or
-boolean). In the SDK's context builder a value that makes no sense (a
+| Kind | Example |
+|---|---|
+| text (also versions) | `"Delhi"`, `"5.12.0"` |
+| number | `42` |
+| true/false | `true` |
+| location | `{"lat": 28.45, "lon": 77.02}` |
+
+`userId` is the only name FlagPole knows: named users and, by default,
+percentage splits need it. It is optional, and always text.
+
+The cost, accepted: a misspelled name or value is not an error. The
+condition is false, and the user falls through to the next rule. The
+dashboard helps by suggesting the names a flag already uses, and "try it"
+shows the reason. The Validator can't warn either that a number comparison
+is used on what an app sends as text.
+
+In the SDK's context builder a value that is null or makes no sense (a
 latitude of 200, a NaN) is left out instead of throwing, so it behaves like
 any missing attribute: a device with a broken GPS must not crash the app.
 
@@ -224,8 +237,10 @@ prepared, and the Validator rejects values that don't parse. Operators
 are stored as strings too, so an unknown one reaches the Validator and is
 reported with its path instead of failing JSON parsing.
 
-String comparison is case-sensitive; `country` values are upper-cased on
-input (in the context and in condition values). SemVer is strict: no
+Names and values belong to the app and are never changed, corrected or
+judged: not trimmed, not lower-cased, not checked for typos, in the
+dashboard, the server or the SDK. They are compared exactly, so `IN` and
+`in`, or `Delhi` and `Delhi` with a space after it, are different. SemVer is strict: no
 leading `v`, build metadata ignored for comparison. `withinRadiusKm`
 includes the boundary (distance ≤ km) and uses a mean Earth radius of
 6371.0 km. A regex operator is deliberately left out: user-supplied regexes
@@ -241,8 +256,8 @@ an import) and refused beyond that. It also rejects: unknown operators
 and flag types, values that don't parse for their operator, references to
 variations that don't exist, rollout weights that don't sum to 100000, a
 user listed under two variations' targets, rule ids that are missing,
-repeated or don't match the flag key pattern, and a `bucketBy` (or a
-`withinRadiusKm`) on a built-in attribute of the wrong type.
+repeated or don't match the flag key pattern, and a number or location
+comparison on `userId`.
 
 ## 6. Bucketing (percentage rollouts)
 
@@ -426,9 +441,13 @@ All JSON, errors as RFC 9457 problem details.
 | `POST /evaluate` | `{flagKey, env, context}` → result and reason (the dashboard's "try it") |
 | `GET /export`, `POST /import` | all flags in the seed-file format |
 
-`If-Match` mismatches return `409` with the current version; a missing
+Versions are in the response bodies, not in `ETag` headers, and every admin
+response has `Cache-Control: no-store`. A flag's answer holds several
+versions (its own and one per environment); labelled with only one of them,
+a browser took an old answer for the current one, and every save based on it
+was refused. `If-Match` mismatches return `409` with the current version; a missing
 `If-Match` is `428 Precondition Required`. The actor in the audit log is
-taken from the `X-Actor` header (default `anonymous`) until authentication
+taken from the `X-Actor` header (UTF-8, default `anonymous`) until authentication
 exists. `POST /evaluate` reads Postgres, not the in-memory snapshot, so
 "save, then try it" always sees the save. `POST /import` works like
 seeding: it creates missing flags, skips existing ones and reports both;
@@ -455,7 +474,10 @@ FlagPoleClient client = FlagPoleClient.builder()
     .initTimeout(Duration.ofSeconds(5)).build();
 
 EvalContext ctx = EvalContext.builder("user-42")
-    .appVersion("5.12.0").platform("android").location(28.45, 77.02).build();
+    .attribute("city", "Delhi")             // text; names are the app's own
+    .attribute("appVersion", "5.12.0")
+    .attribute("orders", 12)
+    .attribute("location", 28.45, 77.02).build();
 
 boolean multiply = client.boolVariation("calc-multiply", ctx, false);
 EvaluationDetail<Boolean> detail = client.boolVariationDetail("calc-multiply", ctx, false);
@@ -495,6 +517,13 @@ Built in Phase 3 with polling only; streaming comes in Phase 5.
   JDK 26), so a server that hangs mid-body would hang the poller.
 - **Threading:** variation methods are lock-free reads of an immutable
   snapshot behind one `volatile` reference; updates build a new snapshot.
+- **Privacy:** user ids and attributes are used in the app's memory and never
+  sent, logged or stored by the SDK. It sends only `GET` requests for the
+  flags. A test lists everything the server receives and fails if anything
+  else appears. This binds later phases too: the usage counts of Phase 7
+  hold a flag, a variation and a number, never who. What does reach the
+  server is what people type into the dashboard: rule values and named users
+  (part of the flag, stored) and "try it" (used for the answer, not kept).
 - **Never throws** from variation methods, never blocks them on the network.
 - **Dependencies:** flagpole-core, flagpole-json (the flag model's JSON
   mapping, shared with the server so the two can't drift apart; it needs
@@ -515,22 +544,53 @@ The dashboard is static HTML, CSS and plain JavaScript under
 `flagpole-server/src/main/resources/static/`, served by the server. No
 framework, no build step, no CDN, so it also works inside kind.
 
-Pages:
-- **Flags:** project picker (and "new project"); environment selector; each flag with an on/off switch (the
-  kill switch, with a confirmation) and a summary of its rules.
-- **Flag detail:** variations; individual targets; a rules editor (add,
-  remove, reorder rules; condition rows with attribute, operator and value
-  inputs); rollout sliders that keep weights summing to 100%; fallthrough.
-- **JSON tab:** the raw environment configuration, editable, with the
-  server's validation errors shown next to it.
-- **Try a context:** fill in user id, app version, platform, location; see
-  the value, variation and reason from `POST /evaluate`.
+It uses only the admin API, so the server's checks always apply and the
+page can do nothing curl can't.
+
+- **Flags:** project picker (and "new project"); environment selector;
+  search; each flag with its number of rules and an on/off switch (the kill
+  switch, with a confirmation).
+- **Targeting:** named users; a rules editor (add, remove, reorder rules;
+  conditions with attribute, comparison and values); percentage splits whose
+  sliders keep the sum at exactly 100%; what everyone else gets; what they
+  get when the flag is off. The server's problems appear next to the field.
+- **Attributes:** any name can be typed; only names the flag already uses (in
+  any environment) are suggested, and comparisons are grouped by kind.
+- **Try it:** describe a user, with a row ready for each attribute the rules
+  use; see the variation and the reason from
+  `POST /evaluate`, for the saved version.
 - **History:** the audit log; opening an entry fetches its two versions and
-  shows the difference, and an old version can be restored.
-- **Conflicts:** a `409` shows "This flag changed since you opened it",
-  with a reload button. Nothing is overwritten silently.
+  shows the difference, and an old version can be saved again.
+- **JSON:** the raw environment configuration, editable, with the server's
+  validation errors next to it. It shares its unsaved edits with Targeting.
+- **Settings:** description, variations of a text flag, and archiving, which
+  asks for the key to be typed because it can't be undone.
+- **Use this flag in your code:** the SDK lines for this flag, to copy.
+- **prod** looks different (red), and every save there shows what changes and
+  asks first. So does changing variations, which reach every environment.
+- **Conflicts:** when someone else saved first (noticed at the next refresh,
+  or by the `409`), the page says who and what, and keeps the unsaved edits.
+  "Continue with both" merges them: a part only one side changed keeps that
+  change, so saving a rule can't turn a flag back on that someone just
+  switched off. If both changed the same part, the page says so and the
+  person decides. Nothing is overwritten silently, and no save is refused
+  silently.
+- **Fresh:** the page asks for changes every 5 s while it is visible, and
+  says so when the server doesn't answer.
 - **Actor:** a name field stored in the browser's localStorage and sent as
-  `X-Actor`.
+  `X-Actor`, in UTF-8. Nothing checks it until Phase 5A.
+
+**Browser safety.** Text from flags is only ever inserted as text, never as
+HTML (a test scans the files for ways to do otherwise). As a second layer,
+every response has a Content-Security-Policy that allows only the server's
+own script files and forbids showing the page inside another site, where a
+person could be tricked into clicking a kill switch. The files are served
+with `Cache-Control: no-cache`, so a browser never mixes old and new ones.
+
+**Code.** `model.js` and `diff.js` hold the logic without the page (splits,
+merging, comparing). They, and the flag page's handling of clicks and typing
+in a small fake document, are tested with Node's built-in test runner
+(`make test-ui`); Node is not needed to run or build the server.
 
 **Seed files**, the same idea as provisioning Grafana dashboards from the
 repo: on startup the server reads `flags/*.json` (the format in section 3)

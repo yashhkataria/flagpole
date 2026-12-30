@@ -277,3 +277,71 @@ required; write "none" only when that is true.
     answered 7 (its default) and recovered by itself.
   - Tests: 389 in the build (23 in the SDK, 51 in the server, one of them the
     real SDK against the real server).
+
+### Phase 4: Dashboard (2026-12-30)
+- **What I built:** A web page, served by the server, where a project owner
+  creates flags, edits targeting (named users, rules, percentage sliders),
+  tries a user, uses the kill switch, reads the history and undoes changes.
+  It is plain HTML, CSS and JavaScript and uses only the admin API.
+- **Key decision and why:** What to do when two people edit the same flag.
+  The design only had a reload button, which throws your work away. The page
+  keeps your edits and merges them with the other person's, part by part
+  (switch, named users, rules, everyone else): a part only one of you changed
+  keeps that change. The server's `If-Match` check still decides; the page
+  only makes the 409 something a person can act on. A second decision, from
+  my review: no built-in attributes. The SDK had `.platform()`, `.city()`
+  and so on, and the dashboard suggested only those. Custom names already
+  worked, but it looked like a fixed list, and anyone needing another one
+  would have come to us. Now every name is the app's own, only the kind of
+  value matters, and a test proves that none of it is ever sent to us. Keys
+  and values are also never changed or corrected, not even a trailing
+  space: guessing what an app meant would be wrong for some app.
+- **Trade-off I accepted:** No framework and no build step: nothing to
+  install or update, and it runs inside a cluster without internet, but
+  updating the page is written by hand. It would stop paying off if the
+  dashboard grew several times larger. The page itself has no automated
+  browser tests, only a checklist (docs/setup.md); its logic does.
+  Free attribute names mean a typo is silent: the rule just doesn't match.
+- **Something that broke and how I fixed it:** All found by clicking through
+  it. (1) My first "keep my edits" saved my whole copy on top of the other
+  person's version, so saving a list of users would have turned a flag back
+  on that someone had just killed. Now only the parts I changed are mine, and
+  a test covers exactly this. The settings tab had the same mistake. (2) A
+  name in Hindi couldn't save anything, because browsers refuse such text in
+  a header, and the server garbled accented names from curl. Names now
+  travel as UTF-8. (3) "Nothing was saved" when the server didn't answer was
+  a guess: the save may have worked and only the answer got lost. The page
+  now says it may not have been saved, and recognises its own save later
+  instead of reporting a conflict with yourself. (4) I couldn't save a rule
+  with my mouse, though every test passed. Leaving the key box redrew the
+  form, and that happens between the mouse button going down and up: the
+  values box or the Save button I was clicking on was replaced and never got
+  the click. The earlier checks had pressed buttons from a script. Edits now
+  replace only what they must, Save is one lasting button, and tests send
+  the page the events of a real click (page.test.mjs).
+  (5) After that fix saving still failed for me, in Brave. `GET /flags/{key}`
+  sent the flag's own version as its `ETag`, but its body also contains the
+  targeting of every environment. After a targeting change the ETag stayed
+  the same, so the server told the browser "304, keep your copy": the page
+  showed the old state, and every save from it got a 409. The page then
+  loaded the same old copy again and said nothing. The test browser never
+  got a 304, so it couldn't show this; my server's request log did (304 next
+  to 409), and so did driving a separate Brave. Now the admin API sends no
+  ETag and `no-store`, and the page always reports a refused save.
+- **Interview question this phase prepares me for (and my answer):** "How do
+  you stop two users overwriting each other in a web app?" Every
+  configuration has a version; the page sends the one it started from, and
+  the server refuses the save if it isn't the latest. That is the safety.
+  Then a person needs a way out: show who changed what, keep their work, and
+  do a three-way merge (their version, mine, and the one we both started
+  from). With only two versions you can't tell "I left this alone" from "I
+  want it back the way it was".
+- **Numbers recorded (if any):** MacBook Air (Apple silicon, 10 cores).
+  - The whole dashboard is 96 KB, uncompressed, with no packages.
+  - Listing 1,000 flags: 12 ms p50, 145 KB; drawing them takes under 50 ms,
+    searching 2-46 ms.
+  - A rule for 20% of iOS users made in the dashboard: the outside
+    calculator multiplied for 56 of 300 (18.7%). It also followed the kill
+    switch and the undo.
+  - Tests: 410 in the build (65 in the server), and 30 for the JavaScript (0.1 s),
+    including 16,000 random slider moves that always sum to 100%.

@@ -251,7 +251,7 @@ public final class Validator {
     switch (op.family()) {
       case EQUALITY, STRING -> {
         if (values.isEmpty()) {
-          e.add("values", c.operator() + " needs at least 1 value");
+          e.add("values", "needs at least 1 value");
         }
       }
       case NUMBER -> {
@@ -278,21 +278,15 @@ public final class Validator {
     }
   }
 
-  /** Built-in attributes have known types; an operator that can never match them is an error. */
+  /**
+   * Attribute names belong to the app, so their types aren't known here. The one exception is the
+   * user id, which is always text: a comparison that can never match it is an error.
+   */
   private static void checkAttributeFits(String attribute, Operator op, Errors e) {
-    if (attribute == null) {
-      return; // already reported; Set.of(...).contains(null) would throw
-    }
-    boolean location = EvalContext.LOCATION.equals(attribute);
-    boolean builtInString = EvalContext.STRING_ATTRIBUTES.contains(attribute);
-    if (location && op != Operator.WITHIN_RADIUS_KM) {
-      e.add("operator", op.wireName() + " can't apply to location; use withinRadiusKm");
-    } else if (op == Operator.WITHIN_RADIUS_KM && builtInString) {
-      e.add("operator", "withinRadiusKm needs a location, but " + attribute + " is a string");
-    } else if (op.family() == Operator.Family.NUMBER && builtInString) {
-      String hint = EvalContext.APP_VERSION.equals(attribute) ? "; use the semver operators" : "";
-      e.add(
-          "operator", op.wireName() + " needs a number, but " + attribute + " is a string" + hint);
+    boolean needsOtherType =
+        op.family() == Operator.Family.NUMBER || op.family() == Operator.Family.LOCATION;
+    if (EvalContext.USER_ID.equals(attribute) && needsOtherType) {
+      e.add("operator", op.wireName() + " can't apply to userId, which is text");
     }
   }
 
@@ -359,8 +353,6 @@ public final class Validator {
     String bucketBy = rollout.bucketBy();
     if (bucketBy != null && bucketBy.isBlank()) {
       e.add("bucketBy", "must not be empty; leave it out to bucket by userId");
-    } else if (EvalContext.LOCATION.equals(bucketBy)) {
-      e.add("bucketBy", "must name a string attribute, but location is a location");
     }
   }
 

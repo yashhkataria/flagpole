@@ -52,6 +52,12 @@ Base package: io.github.yashhkataria.flagpole
 - Errors from HTTP APIs are RFC 9457 problem details (Spring ProblemDetail).
 - Structured JSON logs (Spring Boot structured logging). Every request
   line carries request_id; every flag-related line carries flag_key and env.
+- Attribute names and values belong to the app: no built-in names except
+  `userId`, and never trim, re-case or correct them.
+- The SDK never sends, logs or stores user ids or attributes.
+- An `ETag` must change whenever anything in the body can; admin API
+  responses are `no-store`.
+- The dashboard inserts text only as text, never as HTML.
 - Tests: JUnit (Jupiter) parameterized tests (table-driven) for pure logic;
   Testcontainers for Postgres and Redis; MockMvc for API slices.
 - No new dependencies without asking.
@@ -78,7 +84,7 @@ notes.md entry is missing or incomplete; write it first.
 ## Commands
 Planned targets (add each one in the phase that needs it):
 make help | make tools | make up | make down | make test | make test-unit
-make bench | make server | make publish-local | make lint | make build
+make test-ui | make bench | make server | make publish-local | make lint | make build
 make kind-up | make kind-down | make deploy | make load | make experiment
 make failover | make e2e
 
@@ -92,5 +98,9 @@ export and import, in-memory snapshots with the SDK snapshot endpoint
 Phase 3 (Java SDK) done: polling SDK that never breaks its app, tolerant
 reading, refresh right after a save, `make publish-local`, tried from a
 calculator outside this repository (~/Desktop/flagpole-calculator, no git).
-Next: Phase 4 (dashboard), not started. Phase 5A
+Phase 4 (dashboard) done: static pages under
+flagpole-server/src/main/resources/static/ (no framework, no packages) that
+use only the admin API; logic without the page in js/model.js and js/diff.js,
+tested by `make test-ui`; hand checklist in docs/setup.md.
+Next: Phase 5 (real-time streaming), not started. Phase 5A
 (login, roles, SDK keys) must be done before anyone outside gets access.

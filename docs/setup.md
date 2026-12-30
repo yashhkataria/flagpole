@@ -6,6 +6,7 @@
 |---|---|---|---|
 | JDK | 25 | `brew install --cask temurin@25` | Gradle's toolchain needs a JDK 25 it can find; it does not download one. |
 | Docker | Desktop with Compose v2 | https://docs.docker.com/get-docker/ | Runs PostgreSQL and Redis. |
+| Node | 22 or newer, optional | `brew install node` | Only for `make test-ui` (the dashboard's JavaScript tests). No packages. |
 | make | any (3.81 works) | `xcode-select --install` | |
 
 Gradle itself is not needed: use `./gradlew` (the wrapper, Gradle 9.9.4,
@@ -35,6 +36,42 @@ the data too: `docker compose -f deploy/compose.yaml down -v`.
 flag through its life. The integration tests start their own throwaway
 Postgres with Testcontainers, so `make test` needs Docker running but not
 `make up`. `make test-unit` runs only the tests that don't need Docker.
+
+## Checking the dashboard by hand
+
+After changing the dashboard, run `make test-ui`, then walk through this
+with `make server` running. Use the mouse to move between boxes and to press
+buttons: scripts and the Tab key miss mistakes that a click finds. Use your
+everyday browser, and reload after each save: what you saved must still be
+there. To see edits without a restart, start it with
+`./gradlew :flagpole-server:bootRun --args='--spring.web.resources.static-locations=file:flagpole-server/src/main/resources/static/'`
+and reload the page.
+
+1. **Flags:** open http://127.0.0.1:8080, type your name, create a project,
+   then an on/off flag and a text flag. Search finds them by key and by
+   description.
+2. **Targeting:** add a rule without values and save: the problem appears at
+   the field. Fix it, choose a percentage split, set 20%, save. Reorder two
+   rules, remove one, discard.
+   Use a key of your own, such as `city` or `plan`, in a condition.
+3. **Try it:** a user the rule matches, one it doesn't, and one without a
+   user id.
+4. **Kill switch:** turn the flag off from the list and from its page. Apps
+   follow within their check interval.
+5. **History:** open an entry, compare, go back to an older version.
+6. **JSON:** break the JSON (saving is off), misspell a field (the server
+   says which), fix it.
+7. **Two people:** open the flag in two tabs. Edit named users in one; turn
+   the flag off in the other. Within 5 s the first tab says so. "Continue
+   with both", save: your users are saved and the flag stays off.
+8. **prod:** the page turns red, and saving shows the changes and asks.
+9. **Leaving:** with unsaved edits, click another flag, another environment,
+   and close the tab: each asks first.
+10. **Server down:** stop the server: the page says so and keeps your edits.
+    Start it again and save.
+11. **Archive:** only works after typing the key; the flag's page then can't
+    be edited, and its history is still there.
+12. Repeat 1 and 2 in a narrow window, and with the system's dark mode.
 
 ## Trying the SDK from another app
 

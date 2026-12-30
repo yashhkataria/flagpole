@@ -42,33 +42,46 @@ class EvaluatorTest {
   // ------------------------------------------------- the demo flag, every path
 
   static Stream<Arguments> demoFlagPaths() {
-    EvalContext.Builder android5 = EvalContext.builder(IN_20_PERCENT).platform("android");
+    EvalContext.Builder android5 =
+        EvalContext.builder(IN_20_PERCENT).attribute("platform", "android");
     return Stream.of(
         path("targeted user", EvalContext.builder("yash").build(), "on", "TARGET_MATCH", null),
         path(
             "android 5.12 in the 20%",
-            android5.appVersion("5.12.0").build(), "on", "RULE_MATCH", "android-beta"),
+            android5.attribute("appVersion", "5.12.0").build(), "on", "RULE_MATCH", "android-beta"),
         path(
             "android 5.12 outside the 20%",
-            EvalContext.builder(OUT_OF_20_PERCENT).platform("android").appVersion("5.12.0").build(),
+            EvalContext.builder(OUT_OF_20_PERCENT)
+                .attribute("platform", "android")
+                .attribute("appVersion", "5.12.0")
+                .build(),
             "off",
             "RULE_MATCH",
             "android-beta"),
         path(
             "android 4.9 skips the beta rule",
-            EvalContext.builder(IN_20_PERCENT).platform("android").appVersion("4.9.0").build(),
+            EvalContext.builder(IN_20_PERCENT)
+                .attribute("platform", "android")
+                .attribute("appVersion", "4.9.0")
+                .build(),
             "off",
             "FALLTHROUGH",
             null),
         path(
             "ios in Gurugram",
-            EvalContext.builder("u1").platform("ios").location(28.46, 77.03).build(),
+            EvalContext.builder("u1")
+                .attribute("platform", "ios")
+                .attribute("location", 28.46, 77.03)
+                .build(),
             "on",
             "RULE_MATCH",
             "gurugram-pilot"),
         path(
             "web in Mumbai",
-            EvalContext.builder("u1").platform("web").location(19.07, 72.87).build(),
+            EvalContext.builder("u1")
+                .attribute("platform", "web")
+                .attribute("location", 19.07, 72.87)
+                .build(),
             "off",
             "FALLTHROUGH",
             null),
@@ -106,7 +119,7 @@ class EvaluatorTest {
         Evaluator.evaluate(
             demoFlag(),
             demoConfig(),
-            EvalContext.builder("u1").location(28.4595, 77.0266).build(),
+            EvalContext.builder("u1").attribute("location", 28.4595, 77.0266).build(),
             DEFAULT);
     assertThat(r.reason()).isEqualTo(new Reason.RuleMatch("gurugram-pilot", 1));
   }
@@ -155,7 +168,10 @@ class EvaluatorTest {
         Evaluator.evaluate(
             demoFlag(),
             demoConfig(),
-            EvalContext.builder(null).platform("android").appVersion("5.0.0").build(),
+            EvalContext.builder(null)
+                .attribute("platform", "android")
+                .attribute("appVersion", "5.0.0")
+                .build(),
             BoolValue.TRUE);
     assertThat(r.value()).isEqualTo(BoolValue.TRUE);
     assertThat(r.reason()).isEqualTo(new Reason.Error(ErrorKind.MISSING_BUCKET_KEY));
@@ -250,7 +266,10 @@ class EvaluatorTest {
             rule("second", serve("off"), cond("platform", "in", "android")));
     EvaluationResult r =
         Evaluator.evaluate(
-            demoFlag(), cfg, EvalContext.builder("u").platform("android").build(), DEFAULT);
+            demoFlag(),
+            cfg,
+            EvalContext.builder("u").attribute("platform", "android").build(),
+            DEFAULT);
     assertThat(r.reason()).isEqualTo(new Reason.RuleMatch("first", 0));
   }
 
@@ -266,10 +285,23 @@ class EvaluatorTest {
         config(
             serve("off"),
             rule("both", serve("on"), cond("platform", "in", "ios"), cond("country", "in", "IN")));
-    assertThat(match(cfg, EvalContext.builder("u").platform("ios").country("IN").build())).isTrue();
-    assertThat(match(cfg, EvalContext.builder("u").platform("ios").country("US").build()))
+    assertThat(
+            match(
+                cfg,
+                EvalContext.builder("u")
+                    .attribute("platform", "ios")
+                    .attribute("country", "IN")
+                    .build()))
+        .isTrue();
+    assertThat(
+            match(
+                cfg,
+                EvalContext.builder("u")
+                    .attribute("platform", "ios")
+                    .attribute("country", "US")
+                    .build()))
         .isFalse();
-    assertThat(match(cfg, EvalContext.builder("u").platform("ios").build())).isFalse();
+    assertThat(match(cfg, EvalContext.builder("u").attribute("platform", "ios").build())).isFalse();
   }
 
   /**
@@ -298,9 +330,11 @@ class EvaluatorTest {
         op("beta", "in", "1", false, true, false), // "1" is not "true"
         op("place", "in", "x", false, new double[] {1, 2}, false), // location: wrong type
         op("place", "in", "x", true, new double[] {1, 2}, false), // ...even negated
-        // country is upper-cased on both sides
-        op("country", "in", "in,us", false, "IN", true),
-        op("country", "in", "IN", false, "in", true),
+        // no name is special: values are compared exactly as they are
+        op("country", "in", "IN,US", false, "IN", true),
+        op("country", "in", "IN", false, "in", false),
+        op("city", "in", "Delhi,Bengaluru", false, "Delhi", true),
+        op("anything at all!", "in", "x", false, "x", true),
         // string operators
         op("city", "startsWith", "Gur,Del", false, "Gurugram", true),
         op("city", "startsWith", "gur", false, "Gurugram", false),
@@ -379,7 +413,7 @@ class EvaluatorTest {
   @Test
   void radiusIncludesTheBoundary() {
     double d = io.github.yashhkataria.flagpole.core.operator.Geo.distanceKm(0, 0, 0, 1);
-    EvalContext atBoundary = EvalContext.builder("u").location(0, 1).build();
+    EvalContext atBoundary = EvalContext.builder("u").attribute("location", 0, 1).build();
     EnvironmentConfig exactly =
         config(
             serve("off"),
@@ -425,7 +459,7 @@ class EvaluatorTest {
   @Test
   void preparedResultsAreReusedNotRebuilt() {
     PreparedFlag p = PreparedFlag.prepare(demoFlag(), demoConfig());
-    EvalContext ctx = EvalContext.builder("u").location(28.46, 77.03).build();
+    EvalContext ctx = EvalContext.builder("u").attribute("location", 28.46, 77.03).build();
     assertThat(Evaluator.evaluate(p, ctx, DEFAULT)).isSameAs(Evaluator.evaluate(p, ctx, DEFAULT));
   }
 
@@ -446,15 +480,7 @@ class EvaluatorTest {
       case String s -> b.attribute(attribute, s);
       case Double d -> b.attribute(attribute, d);
       case Boolean bool -> b.attribute(attribute, bool);
-      case double[] loc when attribute.equals("location") -> b.location(loc[0], loc[1]);
-      case double[] loc -> {
-        return new EvalContext(
-            "u",
-            Map.of(
-                attribute,
-                new io.github.yashhkataria.flagpole.core.model.AttributeValue.LocationAttr(
-                    loc[0], loc[1])));
-      }
+      case double[] loc -> b.attribute(attribute, loc[0], loc[1]);
       default -> throw new IllegalArgumentException(value.toString());
     }
     return b.build();
@@ -493,10 +519,13 @@ class EvaluatorTest {
   void aContextLeavesOutValuesThatMakeNoSense() {
     EvalContext ctx =
         EvalContext.builder("u")
-            .location(200, 77.03)
+            .attribute("location", 200, 77.03)
             .attribute("age", Double.NaN)
             .attribute(null, "x")
-            .platform(null)
+            .attribute("platform", (String) null)
+            .attribute("visits", (Integer) null)
+            .attribute("paying", (Boolean) null)
+            .attribute("home", null, 77.03)
             .build();
     assertThat(ctx.attributes()).containsOnlyKeys("userId");
   }

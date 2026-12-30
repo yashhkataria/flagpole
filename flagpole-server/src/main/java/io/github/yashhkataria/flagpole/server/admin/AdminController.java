@@ -54,6 +54,10 @@ import tools.jackson.databind.node.ObjectNode;
  * The admin API (design section 9), used by the dashboard. Bodies are read as streams so their size
  * is bounded before they are parsed. Requiring a JSON content type on every write also means a
  * browser won't send one from another site without a preflight, which is never allowed.
+ *
+ * <p>Versions are in the bodies and deliberately not in {@code ETag} headers: a flag's answer holds
+ * its own version and one per environment, and a browser given only one of them as the label takes
+ * an old answer for the current one.
  */
 // AUTH: every method here needs a signed-in user with a role in the project (Phase 5A).
 @RestController
@@ -140,17 +144,16 @@ class AdminController {
         service.create(project, new FlagDocument(flag, Map.of()), Requests.change(actor));
     return ResponseEntity.created(
             URI.create("/api/v1/projects/" + project + "/flags/" + view.flag().key()))
-        .eTag(etag(view.flag().version()))
         .body(json(view));
   }
 
   @GetMapping("/{project}/flags/{key}")
-  ResponseEntity<ObjectNode> get(@PathVariable String project, @PathVariable String key) {
-    return ok(service.get(project, key));
+  ObjectNode get(@PathVariable String project, @PathVariable String key) {
+    return json(service.get(project, key));
   }
 
   @PatchMapping(path = "/{project}/flags/{key}", consumes = JSON)
-  ResponseEntity<ObjectNode> update(
+  ObjectNode update(
       @PathVariable String project,
       @PathVariable String key,
       InputStream body,
@@ -165,7 +168,7 @@ class AdminController {
     problems.throwIfAny();
     var variations =
         in.has("variations") ? FlagJson.readVariations(in.raw("variations"), "variations") : null;
-    return ok(
+    return json(
         service.update(
             project,
             key,
@@ -194,7 +197,7 @@ class AdminController {
   // ----------------------------------------------------------- configurations
 
   @PutMapping(path = "/{project}/flags/{key}/environments/{env}", consumes = JSON)
-  ResponseEntity<ObjectNode> updateConfig(
+  ObjectNode updateConfig(
       @PathVariable String project,
       @PathVariable String key,
       @PathVariable String env,
@@ -205,11 +208,11 @@ class AdminController {
     int version = Requests.ifMatch(ifMatch);
     EnvironmentConfig config =
         FlagJson.readConfig(Requests.json(body, Requests.MAX_BODY_BYTES), version);
-    return ok(service.updateConfig(project, key, env, version, config, Requests.change(actor)));
+    return json(service.updateConfig(project, key, env, version, config, Requests.change(actor)));
   }
 
   @PostMapping(path = "/{project}/flags/{key}/environments/{env}/toggle", consumes = JSON)
-  ResponseEntity<ObjectNode> toggle(
+  ObjectNode toggle(
       @PathVariable String project,
       @PathVariable String key,
       @PathVariable String env,
@@ -219,7 +222,7 @@ class AdminController {
     Problems problems = new Problems();
     boolean enabled = object(body, problems, Set.of("enabled")).requiredBoolean("enabled");
     problems.throwIfAny();
-    return ok(service.toggle(project, key, env, enabled, Requests.change(actor)));
+    return json(service.toggle(project, key, env, enabled, Requests.change(actor)));
   }
 
   // ------------------------------------------------------- history, evaluation
@@ -328,18 +331,6 @@ class AdminController {
     if (service.requireEnvironments(project).stream().noneMatch(e -> e.id().equals(env))) {
       throw ApiException.notFound("environment " + env + " in project " + project);
     }
-  }
-
-  private static String etag(int version) {
-    return "\"" + version + "\"";
-  }
-
-  private static ResponseEntity<ObjectNode> ok(FlagView view) {
-    return ResponseEntity.ok().eTag(etag(view.flag().version())).body(json(view));
-  }
-
-  private static ResponseEntity<ObjectNode> ok(EnvironmentConfig config) {
-    return ResponseEntity.ok().eTag(etag(config.version())).body(json(config));
   }
 
   /** The configuration on its own can be sent back with PUT as it is. */

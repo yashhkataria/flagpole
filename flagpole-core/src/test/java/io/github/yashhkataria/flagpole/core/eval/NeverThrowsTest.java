@@ -158,13 +158,13 @@ class NeverThrowsTest {
     }
     EvalContext.Builder b = EvalContext.builder(word(r));
     if (r.nextBoolean()) {
-      b.platform(word(r));
+      b.attribute("platform", word(r));
     }
     if (r.nextBoolean()) {
-      b.appVersion(word(r));
+      b.attribute("appVersion", word(r));
     }
     if (r.nextBoolean()) {
-      b.location(r.nextDouble() * 180 - 90, r.nextDouble() * 360 - 180);
+      b.attribute("location", r.nextDouble() * 180 - 90, r.nextDouble() * 360 - 180);
     }
     if (r.nextBoolean()) {
       b.attribute(r.nextBoolean() ? "age" : "location", r.nextDouble() * 100);

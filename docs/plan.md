@@ -155,11 +155,13 @@ per check; designing an SDK that can never take down its host.
 **Build:** the static dashboard in design section 11: project picker, flag list with
 environment selector and kill switch, flag detail with targets, rules
 editor, rollout sliders and fallthrough, JSON tab with server-side
-validation errors, "try a context", history with differences, 409
-handling, actor name.
+validation errors, "try a context", history with differences and undo, 409
+handling that keeps and merges edits, actor name, a guard for prod, the SDK
+lines to copy, browser safety headers.
 
-**Tests:** API contract tests for anything the dashboard relies on; a
-manual test script in docs/setup.md (written checklist) covering each
+**Tests:** API contract tests for anything the dashboard relies on; the
+logic without the page with Node's test runner (`make test-ui`); a manual
+test script in docs/setup.md (written checklist) covering each
 screen. Browser automation is an extra.
 
 **Done when:** the demo flag's whole lifecycle (create a rule, roll it to
@@ -265,7 +267,8 @@ locks.
 when something is wrong.
 
 **Build:** server metrics from design section 14 with labels pre-created
-at 0; SDK evaluation counts and the events endpoint; structured log fields
+at 0; SDK evaluation counts (per flag and
+variation, never who: design section 10) and the events endpoint; structured log fields
 checked; stale-flag detection in the dashboard; Grafana dashboard JSON
 (changes, propagation lag, connections, evaluations by variation, rollout
 plans); alert rules with runbook links; docs/runbook.md.

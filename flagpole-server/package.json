@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Only tells Node that the dashboard files are ES modules. There are no packages.",
+  "type": "module"
+}

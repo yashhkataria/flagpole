@@ -107,24 +107,28 @@ public class EvaluatorBenchmark {
     }
 
     targeted = EvalContext.builder("yash").build();
-    androidBeta = EvalContext.builder("user-42").platform("android").appVersion("5.12.0").build();
+    androidBeta =
+        EvalContext.builder("user-42")
+            .attribute("platform", "android")
+            .attribute("appVersion", "5.12.0")
+            .build();
     gurugram =
         EvalContext.builder("user-42")
-            .platform("ios")
-            .appVersion("5.12.0")
-            .location(28.46, 77.03)
+            .attribute("platform", "ios")
+            .attribute("appVersion", "5.12.0")
+            .attribute("location", 28.46, 77.03)
             .build();
     fallthrough =
         EvalContext.builder("user-42")
-            .platform("web")
-            .appVersion("5.12.0")
-            .location(19.07, 72.87)
+            .attribute("platform", "web")
+            .attribute("appVersion", "5.12.0")
+            .attribute("location", 19.07, 72.87)
             .build();
     matchesLastRule =
         EvalContext.builder("user-42")
-            .platform("android")
-            .country("IN")
-            .appVersion("5.12.0")
+            .attribute("platform", "android")
+            .attribute("country", "IN")
+            .attribute("appVersion", "5.12.0")
             .build();
   }
 

@@ -34,7 +34,7 @@ import java.util.function.Consumer;
  * FlagPoleClient flags = FlagPoleClient.builder()
  *     .baseUrl("http://localhost:8080").project("default").environment("dev").build();
  * boolean multiply = flags.boolVariation("calc-multiply",
- *     EvalContext.builder("user-42").platform("android").build(), false);
+ *     EvalContext.builder("user-42").attribute("platform", "android").build(), false);
  * }</pre>
  *
  * <p>Variation methods never throw and never wait for the network. If the server is down they use

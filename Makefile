@@ -8,7 +8,7 @@ GRADLE := ./gradlew
 # Seconds `make up` waits for the containers to become healthy.
 UP_TIMEOUT ?= 90
 
-.PHONY: help tools up down test test-unit build lint bench server demo-api measure publish-local
+.PHONY: help tools up down test test-unit build lint bench server demo-api measure publish-local test-ui
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -24,6 +24,9 @@ down: ## Stop Postgres and Redis (data volumes are kept)
 
 test: ## Run all tests
 	$(GRADLE) test
+
+test-ui: ## Test the dashboard's JavaScript (needs Node 22 or newer, no packages)
+	node --test 'flagpole-server/src/test/js/*.test.mjs'
 
 test-unit: ## Run only the tests that don't need Docker
 	$(GRADLE) test -PunitOnly

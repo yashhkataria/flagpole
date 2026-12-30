@@ -26,7 +26,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 @Timeout(20)
 class FlagPoleClientTest {
 
-  private static final EvalContext USER = EvalContext.builder("u1").platform("ios").build();
+  private static final EvalContext USER =
+      EvalContext.builder("u1").attribute("platform", "ios").build();
 
   // --------------------------------------------------------------- happy path
 
@@ -169,6 +170,52 @@ class FlagPoleClientTest {
       assertThat(client.boolVariationDetail("theme", USER, true))
           .isEqualTo(
               new EvaluationDetail<>(true, null, new Reason.Error(ErrorKind.WRONG_TYPE), 1, 1));
+    }
+  }
+
+  // ----------------------------------------------------------------- privacy
+
+  /**
+   * The promise to app owners (design section 10): who their users are never leaves their app. If
+   * this fails, the SDK has started to send something new; don't just add it to the list.
+   */
+  @Test
+  void nothingAboutUsersIsEverSent() throws IOException {
+    String secret = "s3cret";
+    EvalContext user =
+        EvalContext.builder("user-" + secret)
+            .attribute("city", "city-" + secret)
+            .attribute("name-" + secret, 424242)
+            .attribute("home", 12.345678, 98.765432)
+            .build();
+    String rule =
+        "\"rules\":[{\"id\":\"r1\",\"conditions\":[{\"attribute\":\"city\",\"operator\":\"in\","
+            + "\"values\":[\"Delhi\"]}],\"serve\":{\"variation\":\"on\"}}]";
+    try (var server =
+            new FakeServer(bool("multiply", 1, false).replace("\"rules\":[]", rule), "7");
+        var client = client(server)) {
+      client.onFlagChange("multiply", c -> client.boolVariation("multiply", user, false));
+      for (Mode mode : List.of(Mode.OK, Mode.ERROR_500, Mode.NOT_JSON, Mode.OK)) {
+        server.mode = mode;
+        int before = server.requests.get();
+        await(
+            () -> {
+              client.boolVariation("multiply", user, false);
+              client.boolVariationDetail("nope", user, false);
+              client.stringVariationDetail("multiply", user, "x");
+              return server.requests.get() >= before + 2;
+            });
+      }
+      server.flags(bool("multiply", 2, true));
+      await(() -> client.boolVariation("multiply", user, false));
+
+      assertThat(server.received)
+          .hasSizeGreaterThan(8)
+          .allMatch(r -> r.startsWith("GET /sdk/v1/projects/my%20shop/environments/dev/flags "))
+          .noneMatch(r -> r.contains(secret) || r.contains("424242") || r.contains("345678"));
+      assertThat(server.headerNames)
+          .isSubsetOf(
+              "Accept", "If-none-match", "Host", "User-agent", "Connection", "Content-length");
     }
   }
 

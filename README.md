@@ -6,10 +6,10 @@ rollouts), change them from a dashboard, and applications evaluate them
 locally through an SDK. See [docs/design.md](docs/design.md) for the design and
 [docs/plan.md](docs/plan.md) for the build plan.
 
-> Status: Phase 3 done: the server stores flags and manages them over HTTP,
-> and apps follow them through the Java SDK, which checks for changes in the
-> background. The dashboard comes next (Phase 4), then real-time updates
-> (Phase 5).
+> Status: Phase 4 done: the server stores flags and manages them over HTTP,
+> people change them in the dashboard, and apps follow them through the Java
+> SDK, which checks for changes in the background. Real-time updates come
+> next (Phase 5).
 
 ## Quick start
 
@@ -19,9 +19,10 @@ hints. Full setup: [docs/setup.md](docs/setup.md).
 ```bash
 make tools   # check required tools
 make up      # start PostgreSQL and Redis (deploy/compose.yaml), wait until healthy
-make server  # run the server on http://127.0.0.1:8080 (in its own terminal)
+make server  # server and dashboard on http://127.0.0.1:8080 (in its own terminal)
 make demo-api # with the server running: a flag's whole life with curl
 make publish-local # put the SDK in ~/.m2 for other projects on this machine
+make test-ui # the dashboard's JavaScript tests (needs Node)
 make test    # run all tests (needs Docker; `make test-unit` doesn't)
 make build   # compile, check formatting, run all checks, build jars
 make bench   # evaluation benchmarks (JMH, about 3 minutes)
@@ -38,6 +39,20 @@ make down    # stop PostgreSQL and Redis
 | `flagpole-json` | The flag model's JSON mapping, shared by the server and the SDK. |
 | `flagpole-server` | Spring Boot service: admin API, snapshot API, SSE stream, dashboard. |
 | `flagpole-sdk-java` | Client library. Depends only on `flagpole-core`, `flagpole-json` and Jackson (the build enforces it). |
+
+## The dashboard
+
+With `make server` running, open http://127.0.0.1:8080 and type your name at
+the top right (it appears in the history). From there you can:
+
+- create projects and flags, and copy the SDK lines for a flag into your app;
+- choose named users, build rules, roll out to a percentage, and try what a
+  user would get;
+- switch a flag off for everyone (the kill switch);
+- see who changed what, compare versions and go back to one.
+
+`prod` is shown in red and asks before every save. If someone else saves
+while you are editing, your edits are kept and combined with theirs.
 
 ## The admin API
 
@@ -90,10 +105,16 @@ FlagPoleClient flags = FlagPoleClient.builder()
     .build();                              // waits up to 5 s for the first flags
 
 EvalContext user = EvalContext.builder("user-42")
-    .platform("android").appVersion("5.12.0").build();
+    .attribute("city", "Delhi").attribute("appVersion", "5.12.0").build();
 
 long result = flags.boolVariation("calc-multiply", user, false) ? a * b : a + b;
 ```
+
+**Attributes are yours.** Pass any key you want to use in rules, as text, a
+number, true/false or a location (`.attribute("home", 28.46, 77.03)`), and
+spell it exactly the same in the dashboard: a typo isn't an error, the rule
+just doesn't match. These values never leave your app: the SDK checks the
+rules in memory and only ever asks the server for the flags.
 
 The last argument is the answer when there is no other: the flag doesn't
 exist, or the server couldn't be reached yet. Checking a flag never throws
@@ -110,7 +131,7 @@ following [design section 4](docs/design.md#4-evaluation):
 ```java
 PreparedFlag prepared = PreparedFlag.prepare(flag, devConfig);   // once per change
 EvalContext ctx = EvalContext.builder("user-42")
-    .platform("android").appVersion("5.12.0").location(28.45, 77.02).build();
+    .attribute("platform", "android").attribute("appVersion", "5.12.0").build();
 EvaluationResult r = Evaluator.evaluate(prepared, ctx, BoolValue.FALSE);
 // r.value(), r.variationKey(), r.reason() (e.g. RULE_MATCH android-beta)
 ```
