@@ -7,21 +7,24 @@ import io.github.yashhkataria.flagpole.core.model.EvaluationResult;
 import io.github.yashhkataria.flagpole.core.model.FlagValue;
 import io.github.yashhkataria.flagpole.core.model.FlagValue.BoolValue;
 import io.github.yashhkataria.flagpole.core.model.FlagValue.StringValue;
+import io.github.yashhkataria.flagpole.json.FlagJson;
 import io.github.yashhkataria.flagpole.json.SdkFlag;
 import io.github.yashhkataria.flagpole.json.SdkSnapshot;
 import io.github.yashhkataria.flagpole.sdk.FlagChange.Kind;
+import java.io.IOException;
 import java.lang.System.Logger.Level;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -43,30 +46,53 @@ import java.util.function.Consumer;
 public final class FlagPoleClient implements AutoCloseable {
 
   private static final System.Logger log = System.getLogger(FlagPoleClient.class.getName());
+  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
   private static final Duration FIRST_RETRY = Duration.ofSeconds(1);
   private static final Duration MAX_RETRY = Duration.ofSeconds(30);
+
+  /** A stream that ended sooner than this didn't really work, so the next try waits longer. */
+  private static final Duration SHORT_STREAM = Duration.ofSeconds(10);
 
   /** A downloaded flag, and the same flag ready to evaluate. */
   private record Entry(SdkFlag source, PreparedFlag prepared) {}
 
+  private final boolean streaming;
   private final Duration pollInterval;
+  private final Duration requestTimeout;
+  private final Duration maxSilence;
+  private final HttpClient http =
+      HttpClient.newBuilder()
+          .version(HttpClient.Version.HTTP_1_1)
+          .connectTimeout(CONNECT_TIMEOUT)
+          .build();
+  private final URI streamUri;
   private final Fetcher fetcher;
   private final Listeners listeners = new Listeners();
-  private final ScheduledExecutorService poller =
-      Executors.newSingleThreadScheduledExecutor(
-          Thread.ofPlatform().name("flagpole-poller").daemon().factory());
+  private final Thread updater =
+      Thread.ofPlatform().name("flagpole-updater").daemon().unstarted(this::update);
   private final CountDownLatch firstDownload = new CountDownLatch(1);
 
   /** Never modified, only replaced; null until the first download. */
   private volatile Map<String, Entry> flags;
 
-  private volatile boolean lastPollFailed;
+  private volatile boolean lastContactFailed;
   private volatile boolean startupWaitOver;
-  private int failuresInARow; // poller thread only
+  private volatile boolean closed;
 
-  private FlagPoleClient(Builder b, URI uri) {
+  // Used by the updater thread only.
+  private Position position; // of `flags`; null if unknown
+  private boolean needsFullCopy; // something was missed, so continuing from `position` won't do
+  private int failuresInARow; // calls that didn't work at all
+  private int shortStreamsInARow; // streams that did, but not for long
+  private boolean streamFailed;
+
+  private FlagPoleClient(Builder b, String environmentUri) {
+    this.streaming = b.streaming;
     this.pollInterval = b.pollInterval;
-    this.fetcher = new Fetcher(uri, b.requestTimeout);
+    this.requestTimeout = b.requestTimeout;
+    this.maxSilence = b.maxSilence;
+    this.streamUri = URI.create(environmentUri + "/stream");
+    this.fetcher = new Fetcher(http, URI.create(environmentUri + "/flags"), b.requestTimeout);
   }
 
   public static Builder builder() {
@@ -118,7 +144,7 @@ public final class FlagPoleClient implements AutoCloseable {
 
   public ClientState state() {
     if (flags != null) {
-      return lastPollFailed ? ClientState.STALE : ClientState.READY;
+      return lastContactFailed ? ClientState.STALE : ClientState.READY;
     }
     return startupWaitOver ? ClientState.FAILED : ClientState.INITIALIZING;
   }
@@ -136,15 +162,16 @@ public final class FlagPoleClient implements AutoCloseable {
   /** Stops updating. Variation methods keep answering from the last flags. */
   @Override
   public void close() {
-    poller.shutdownNow();
-    fetcher.close();
+    closed = true;
+    updater.interrupt();
+    http.shutdownNow();
     listeners.close();
   }
 
-  // ------------------------------------------------------------------ polling
+  // ----------------------------------------------------------------- updating
 
   private void start(Duration initTimeout) {
-    poller.execute(this::pollAndReschedule);
+    updater.start();
     try {
       if (!firstDownload.await(initTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
         log.log(
@@ -158,61 +185,159 @@ public final class FlagPoleClient implements AutoCloseable {
     startupWaitOver = true;
   }
 
-  private void pollAndReschedule() {
-    try {
-      poll();
-    } catch (InterruptedException e) {
-      return; // closed
-    } finally {
-      if (!poller.isShutdown()) {
-        try {
-          poller.schedule(this::pollAndReschedule, nextDelay().toNanos(), TimeUnit.NANOSECONDS);
-        } catch (RejectedExecutionException e) {
-          // closed in the meantime
+  /**
+   * The updater thread: listens to the stream, and asks for the flags whenever there is no stream.
+   * Nothing that goes wrong may end it before {@link #close}.
+   */
+  private void update() {
+    while (!closed) {
+      try {
+        if (streaming && stream()) {
+          // It worked and ended: a restart, or simply its age. All apps come back at once, so
+          // spread them over a second.
+          sleep(FIRST_RETRY, 0);
+        } else {
+          poll();
+          sleep(nextDelay(), streaming || failuresInARow > 0 ? 0.5 : 0.9);
         }
+      } catch (InterruptedException e) {
+        return; // closed
+      } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) {
+        log.log(Level.WARNING, "unexpected problem while updating flags, still trying", e);
+        failuresInARow++;
       }
     }
+  }
+
+  /** Follows a stream until it ends. Returns true if it worked for a while. */
+  private boolean stream() throws InterruptedException {
+    long start = 0;
+    try (EventStream events =
+        EventStream.open(
+            http,
+            streamUri,
+            position == null || needsFullCopy ? null : position.toString(),
+            requestTimeout,
+            maxSilence)) {
+      start = System.nanoTime();
+      failuresInARow = 0; // an earlier outage is over and must not slow down the next reconnect
+      if (streamFailed) {
+        log.log(Level.INFO, "receiving flag changes in real time again");
+        streamFailed = false;
+      }
+      if (flags != null) {
+        contactWorked(); // up to date: the server first sends what this client missed, if anything
+      }
+      for (EventStream.Event e; (e = events.next()) != null; ) {
+        handle(e);
+        contactWorked();
+      }
+    } catch (Exception | StackOverflowError | OutOfMemoryError e) {
+      if (closed || e instanceof InterruptedException) {
+        throw new InterruptedException();
+      }
+      if (!(e instanceof IOException)) {
+        needsFullCopy = true; // an event we couldn't use; `position` still says what is older
+      }
+      if (!streamFailed) { // once per outage
+        log.log(Level.INFO, "no real-time changes for now, checking regularly: {0}", e.toString());
+        streamFailed = true;
+      }
+    }
+    if (closed) {
+      throw new InterruptedException();
+    }
+    if (start == 0) {
+      failuresInARow++;
+      return false;
+    }
+    boolean worked = System.nanoTime() - start > SHORT_STREAM.toNanos();
+    shortStreamsInARow = worked ? 0 : shortStreamsInARow + 1;
+    return worked;
+  }
+
+  private void handle(EventStream.Event event) {
+    if (event.name().equals("put")) {
+      apply(FlagJson.readSnapshot(event.data().getBytes(StandardCharsets.UTF_8)));
+      return;
+    }
+    Position next = Position.parse(event.id());
+    if (next == null) {
+      return; // not a change of flags: something a newer server also sends
+    }
+    if (position == null || !position.db().equals(next.db()) || next.seq() > position.seq() + 1) {
+      throw new IllegalStateException("missed changes between " + position + " and " + next);
+    }
+    if (next.seq() <= position.seq()) {
+      return; // already have it
+    }
+    Map<String, Entry> after = new HashMap<>(flags);
+    switch (event.name()) {
+      case "patch" -> {
+        SdkFlag flag = FlagJson.readSdkFlag(event.data());
+        after.put(flag.flag().key(), prepare(flag));
+      }
+      case "delete" -> after.remove(FlagJson.readDeletedKey(event.data()));
+      default -> throw new IllegalStateException("unknown kind of change: " + event.name());
+    }
+    swap(after);
+    position = next;
   }
 
   private void poll() throws InterruptedException {
     try {
-      fetcher.fetch().ifPresent(this::apply);
-      if (lastPollFailed) {
-        log.log(Level.INFO, "connected to the FlagPole server again");
+      Optional<SdkSnapshot> news = fetcher.fetch();
+      // With several servers, this one may not have heard yet of a change another one sent us.
+      news.filter(s -> !isOlder(s)).ifPresent(this::apply);
+      if (!streaming) {
+        failuresInARow = 0; // with streaming, they count the failed streams
       }
-      failuresInARow = 0;
-      lastPollFailed = false;
-      firstDownload.countDown();
+      contactWorked();
     } catch (Exception | StackOverflowError | OutOfMemoryError e) {
-      if (e instanceof InterruptedException interrupted) {
-        throw interrupted;
+      if (closed || e instanceof InterruptedException) {
+        throw new InterruptedException();
       }
-      if (!lastPollFailed && !poller.isShutdown()) { // once per outage, not once per attempt
+      if (!lastContactFailed) { // once per outage, not once per attempt
         log.log(Level.WARNING, "can''t update flags, still trying: {0}", e.toString());
       }
-      failuresInARow++;
-      lastPollFailed = true;
+      if (!streaming) {
+        failuresInARow++;
+      }
+      lastContactFailed = true;
     }
   }
 
-  /**
-   * Slightly random, so that many apps started together don't all call at the same moment. After a
-   * failure: 1 s, 2 s, 4 s ... up to 30 s, but never slower than the normal interval.
-   */
+  private boolean isOlder(SdkSnapshot s) {
+    return position != null && position.db().equals(s.db()) && s.seq() < position.seq();
+  }
+
+  private void contactWorked() {
+    if (lastContactFailed) {
+      log.log(Level.INFO, "connected to the FlagPole server again");
+    }
+    lastContactFailed = false;
+    if (flags != null) {
+      firstDownload.countDown();
+    }
+  }
+
+  /** 1 s, 2 s, 4 s ... up to 30 s after failures, but never slower than the normal interval. */
   private Duration nextDelay() {
-    Duration delay = pollInterval;
-    double least = 0.9;
-    if (failuresInARow > 0) {
-      Duration backoff = FIRST_RETRY.multipliedBy(1L << Math.min(failuresInARow - 1, 5));
-      backoff = backoff.compareTo(MAX_RETRY) < 0 ? backoff : MAX_RETRY;
-      delay = backoff.compareTo(pollInterval) < 0 ? backoff : pollInterval;
-      least = 0.5;
+    int failures = Math.max(failuresInARow, shortStreamsInARow);
+    if (failures == 0) {
+      return pollInterval;
     }
-    return Duration.ofNanos(
-        (long) (delay.toNanos() * ThreadLocalRandom.current().nextDouble(least, 1.0)));
+    Duration backoff = FIRST_RETRY.multipliedBy(1L << Math.min(failures - 1, 5));
+    return Collections.min(List.of(backoff, MAX_RETRY, pollInterval));
   }
 
-  /** Swaps in a whole new set of flags, then reports what is different. */
+  /** Slightly random, so that many apps don't all call at the same moment. */
+  private static void sleep(Duration most, double least) throws InterruptedException {
+    double part = ThreadLocalRandom.current().nextDouble(least, 1.0);
+    Thread.sleep(Duration.ofNanos((long) (most.toNanos() * part)));
+  }
+
+  /** Takes over a full copy. */
   private void apply(SdkSnapshot snapshot) {
     Map<String, Entry> before = flags;
     Map<String, Entry> after = HashMap.newHashMap(snapshot.flags().size());
@@ -221,6 +346,14 @@ public final class FlagPoleClient implements AutoCloseable {
       Entry old = before == null ? null : before.get(key);
       after.put(key, old != null && old.source().equals(f) ? old : prepare(f));
     }
+    swap(after);
+    position = snapshot.db() == null ? null : new Position(snapshot.db(), snapshot.seq());
+    needsFullCopy = false;
+  }
+
+  /** Swaps in a whole new set of flags, then reports what is different. */
+  private void swap(Map<String, Entry> after) {
+    Map<String, Entry> before = flags;
     flags = after;
     if (before == null) {
       return;
@@ -275,6 +408,8 @@ public final class FlagPoleClient implements AutoCloseable {
     private Duration initTimeout = Duration.ofSeconds(5);
     private Duration pollInterval = Duration.ofSeconds(60);
     private Duration requestTimeout = Duration.ofSeconds(10);
+    private Duration maxSilence = Duration.ofSeconds(45); // three missed signs of life
+    private boolean streaming = true;
 
     private Builder() {}
 
@@ -300,7 +435,26 @@ public final class FlagPoleClient implements AutoCloseable {
       return this;
     }
 
-    /** How often to check for changes. Default 60 s, at least 100 ms. */
+    /**
+     * Whether the server sends changes as they happen (default), or the client only checks every
+     * {@link #pollInterval}. If a network doesn't let streams through, the client notices and
+     * checks regularly by itself.
+     */
+    public Builder streaming(boolean v) {
+      this.streaming = v;
+      return this;
+    }
+
+    /** For tests: how long the stream may be silent before it counts as dead. */
+    Builder maxSilence(Duration v) {
+      this.maxSilence = v;
+      return this;
+    }
+
+    /**
+     * How often to check for changes while there is no stream; at least every 30 s if there should
+     * be one. Default 60 s, at least 100 ms.
+     */
     public Builder pollInterval(Duration v) {
       this.pollInterval = v;
       return this;
@@ -325,19 +479,18 @@ public final class FlagPoleClient implements AutoCloseable {
       requireBetween("initTimeout", initTimeout, Duration.ZERO);
       requireBetween("pollInterval", pollInterval, MIN_POLL_INTERVAL);
       requireBetween("requestTimeout", requestTimeout, Duration.ofMillis(1));
-      URI uri =
-          URI.create(
-              baseUrl.strip().replaceAll("/+$", "")
-                  + "/sdk/v1/projects/"
-                  + encode(project)
-                  + "/environments/"
-                  + encode(environment)
-                  + "/flags");
+      String environmentUri =
+          baseUrl.strip().replaceAll("/+$", "")
+              + "/sdk/v1/projects/"
+              + encode(project)
+              + "/environments/"
+              + encode(environment);
+      URI uri = URI.create(environmentUri);
       require(
           ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
               && uri.getHost() != null,
           "baseUrl must look like http://host:port, got " + baseUrl);
-      FlagPoleClient client = new FlagPoleClient(this, uri);
+      FlagPoleClient client = new FlagPoleClient(this, environmentUri);
       client.start(initTimeout);
       return client;
     }

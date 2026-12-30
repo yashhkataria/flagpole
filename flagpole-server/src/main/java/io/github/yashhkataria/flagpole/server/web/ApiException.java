@@ -2,6 +2,7 @@ package io.github.yashhkataria.flagpole.server.web;
 
 import io.github.yashhkataria.flagpole.core.validate.ValidationError;
 import java.util.List;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.ErrorResponseException;
@@ -41,7 +42,9 @@ public final class ApiException extends ErrorResponseException {
   }
 
   public static ApiException unavailable(String detail) {
-    return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, detail);
+    ApiException e = new ApiException(HttpStatus.SERVICE_UNAVAILABLE, detail);
+    e.getHeaders().set(HttpHeaders.RETRY_AFTER, "5");
+    return e;
   }
 
   /** The body is wrong; lists every problem with its path. */

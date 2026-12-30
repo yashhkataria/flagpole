@@ -6,6 +6,7 @@ import io.github.yashhkataria.flagpole.json.FlagJson;
 import io.github.yashhkataria.flagpole.server.store.FlagStore.FlagInEnvironment;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -16,8 +17,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
 @Repository
 public class ChangeEvents {
 
-  /** An environment and the number of its latest change. */
-  public record Head(String projectKey, String envId, long sequence) {}
+  /**
+   * An environment and the number of its latest change.
+   *
+   * @param db which database the number belongs to: a new one starts counting again
+   */
+  public record Head(String projectKey, String envId, String db, long sequence) {}
 
   /**
    * One change.
@@ -80,22 +85,24 @@ public class ChangeEvents {
             """)
         .params(rows.size(), project, env, rows.size(), rows.toString())
         .update();
-    publisher.publishEvent(new ChangeLogged());
+    publisher.publishEvent(new ChangeLogged(project, env));
   }
+
+  private static final String HEADS =
+      "SELECT project_key, env_id, (SELECT id FROM database_identity) AS db, sequence"
+          + " FROM environments";
 
   /** Every environment of every project with its latest sequence number. */
   public List<Head> heads() {
-    return jdbc.sql("SELECT project_key, env_id, sequence FROM environments")
-        .query(Head.class)
-        .list();
+    return jdbc.sql(HEADS).query(Head.class).list();
   }
 
-  /** One environment's latest sequence number. */
-  public long sequence(String project, String env) {
-    return jdbc.sql("SELECT sequence FROM environments WHERE project_key = ? AND env_id = ?")
+  /** One environment's latest sequence number; empty if there is no such environment. */
+  public Optional<Head> head(String project, String env) {
+    return jdbc.sql(HEADS + " WHERE project_key = ? AND env_id = ?")
         .params(project, env)
-        .query(Long.class)
-        .single();
+        .query(Head.class)
+        .optional();
   }
 
   /**

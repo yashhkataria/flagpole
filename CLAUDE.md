@@ -54,6 +54,8 @@ Base package: io.github.yashhkataria.flagpole
   line carries request_id; every flag-related line carries flag_key and env.
 - Attribute names and values belong to the app: no built-in names except
   `userId`, and never trim, re-case or correct them.
+- Redis only says that something changed; what changed is read from Postgres.
+  Everything must work without Redis, only slower.
 - The SDK never sends, logs or stores user ids or attributes.
 - An `ETag` must change whenever anything in the body can; admin API
   responses are `no-store`.
@@ -84,7 +86,7 @@ notes.md entry is missing or incomplete; write it first.
 ## Commands
 Planned targets (add each one in the phase that needs it):
 make help | make tools | make up | make down | make test | make test-unit
-make test-ui | make bench | make server | make publish-local | make lint | make build
+make test-ui | make bench | make server | make replicas | make publish-local | make lint | make build
 make kind-up | make kind-down | make deploy | make load | make experiment
 make failover | make e2e
 
@@ -102,5 +104,8 @@ Phase 4 (dashboard) done: static pages under
 flagpole-server/src/main/resources/static/ (no framework, no packages) that
 use only the admin API; logic without the page in js/model.js and js/diff.js,
 tested by `make test-ui`; hand checklist in docs/setup.md.
-Next: Phase 5 (real-time streaming), not started. Phase 5A
+Phase 5 (real-time streaming) done: SSE stream per environment that resumes
+from `<database id>-<seq>`, Redis doorbell between replicas, SDK streaming
+with polling as the fallback, `make replicas`.
+Next: Phase 5A (access), not started. Phase 5A
 (login, roles, SDK keys) must be done before anyone outside gets access.

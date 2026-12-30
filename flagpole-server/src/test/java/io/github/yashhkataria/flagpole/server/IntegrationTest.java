@@ -10,9 +10,9 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 
 /**
- * The whole server against a real Postgres. Classes share one server and database, so each test
- * works in a project of its own (see {@link TestApi#newProject}). Snapshots follow saves but don't
- * poll; a test that needs one up to date refreshes it.
+ * The whole server against a real Postgres and Redis. Classes share one server and database, so
+ * each test works in a project of its own (see {@link TestApi#newProject}). Snapshots follow saves
+ * but don't poll; a test that needs one up to date refreshes it.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
@@ -25,5 +25,5 @@ import org.springframework.context.annotation.Import;
       "spring.datasource.hikari.maximum-pool-size=30"
     })
 @AutoConfigureMockMvc
-@Import({PostgresContainer.class, TestApi.class})
+@Import({PostgresContainer.class, RedisContainer.class, TestApi.class})
 public @interface IntegrationTest {}

@@ -11,15 +11,15 @@ import org.junit.jupiter.api.Test;
 
 class SnapshotTest {
 
-  private final Snapshot start = new Snapshot(5, new TreeMap<>(Map.of("aa", "1", "bb", "2")));
+  private final Snapshot start = new Snapshot("d1", 5, new TreeMap<>(Map.of("aa", "1", "bb", "2")));
 
   @Test
   void appliesUpsertsAndDeletesInOrder() {
     Snapshot next =
         start.apply(
             List.of(new Event(6, "cc", "3"), new Event(7, "aa", null), new Event(8, "cc", "4")));
-    assertThat(text(next)).isEqualTo("{\"seq\":8,\"flags\":[2,4]}");
-    assertThat(text(start)).isEqualTo("{\"seq\":5,\"flags\":[1,2]}");
+    assertThat(text(next)).isEqualTo("{\"db\":\"d1\",\"seq\":8,\"flags\":[2,4]}");
+    assertThat(text(start)).isEqualTo("{\"db\":\"d1\",\"seq\":5,\"flags\":[1,2]}");
   }
 
   @Test
@@ -31,8 +31,8 @@ class SnapshotTest {
   @Test
   void theEtagDependsOnTheContentNotOnlyTheNumber() {
     assertThat(start.etag())
-        .isEqualTo(new Snapshot(5, new TreeMap<>(Map.of("aa", "1", "bb", "2"))).etag())
-        .isNotEqualTo(new Snapshot(5, new TreeMap<>(Map.of("aa", "1", "bb", "3"))).etag());
+        .isEqualTo(new Snapshot("d1", 5, new TreeMap<>(Map.of("aa", "1", "bb", "2"))).etag())
+        .isNotEqualTo(new Snapshot("d1", 5, new TreeMap<>(Map.of("aa", "1", "bb", "3"))).etag());
   }
 
   private static String text(Snapshot s) {

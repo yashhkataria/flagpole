@@ -6,10 +6,9 @@ rollouts), change them from a dashboard, and applications evaluate them
 locally through an SDK. See [docs/design.md](docs/design.md) for the design and
 [docs/plan.md](docs/plan.md) for the build plan.
 
-> Status: Phase 4 done: the server stores flags and manages them over HTTP,
-> people change them in the dashboard, and apps follow them through the Java
-> SDK, which checks for changes in the background. Real-time updates come
-> next (Phase 5).
+> Status: Phase 5 done: people change flags in the dashboard, and apps follow
+> them in real time through the Java SDK, also across several servers.
+> Login, roles and SDK keys come next (Phase 5A).
 
 ## Quick start
 
@@ -20,6 +19,7 @@ hints. Full setup: [docs/setup.md](docs/setup.md).
 make tools   # check required tools
 make up      # start PostgreSQL and Redis (deploy/compose.yaml), wait until healthy
 make server  # server and dashboard on http://127.0.0.1:8080 (in its own terminal)
+make replicas # two servers behind HAProxy on http://127.0.0.1:8090
 make demo-api # with the server running: a flag's whole life with curl
 make publish-local # put the SDK in ~/.m2 for other projects on this machine
 make test-ui # the dashboard's JavaScript tests (needs Node)
@@ -101,7 +101,6 @@ Create one client when the app starts, share it, and close it at the end:
 ```java
 FlagPoleClient flags = FlagPoleClient.builder()
     .baseUrl("http://127.0.0.1:8080").project("default").environment("dev")
-    .pollInterval(Duration.ofSeconds(5))   // default 60 s
     .build();                              // waits up to 5 s for the first flags
 
 EvalContext user = EvalContext.builder("user-42")
@@ -118,7 +117,8 @@ rules in memory and only ever asks the server for the flags.
 
 The last argument is the answer when there is no other: the flag doesn't
 exist, or the server couldn't be reached yet. Checking a flag never throws
-and never waits for the network. If the server goes down, the app keeps the
+and never waits for the network. Changes arrive by themselves, within
+milliseconds on one machine. If the server goes down, the app keeps the
 last flags it had (`flags.state()` says `STALE`). `boolVariationDetail`
 also says why, and `onFlagChange` tells you when a flag changes. More:
 [design section 10](docs/design.md#10-java-sdk).
@@ -159,11 +159,16 @@ All configuration is through environment variables.
 | `POSTGRES_POOL_SIZE` | `10` | flagpole-server (database connections) |
 | `FLAGPOLE_SEED_DIR` | `flags` | flagpole-server (seed files) |
 | `FLAGPOLE_SNAPSHOT_REFRESH_INTERVAL` | `5s` | flagpole-server (how often it catches up from the change log) |
+| `REDIS_HOST` | `localhost` | flagpole-server (tells other servers about changes; optional) |
+| `FLAGPOLE_STREAM_MAX_CONNECTIONS` | `5000` | flagpole-server (open streams, about 120 KB of memory each) |
+| `FLAGPOLE_STREAM_PING_INTERVAL` | `15s` | flagpole-server (SDKs give up after 45 s of silence) |
+| `FLAGPOLE_STREAM_MAX_AGE` | `30m` | flagpole-server (streams are renewed after about this long) |
 | `FLAGPOLE_EVENT_RETENTION` | `7d` | flagpole-server (how long change events are kept) |
 | `FLAGPOLE_EVENT_CLEANUP_INTERVAL` | `1h` | flagpole-server |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `flagpole` | deploy/compose.yaml, flagpole-server |
 | `POSTGRES_PORT` | `5432` | deploy/compose.yaml (host port), flagpole-server |
-| `REDIS_PORT` | `6379` | deploy/compose.yaml (host port) |
+| `REDIS_PORT` | `6379` | deploy/compose.yaml (host port), flagpole-server |
+| `PROXY_PORT`, `REPLICA_A_PORT`, `REPLICA_B_PORT` | `8090`, `8091`, `8092` | `make replicas` |
 
 ## License
 

@@ -314,6 +314,7 @@ class FlagPoleClientTest {
                 .baseUrl("http://127.0.0.1:" + port + "/")
                 .project("my shop")
                 .environment("dev")
+                .streaming(false) // see StreamingTest
                 .pollInterval(Duration.ofMillis(100))
                 .requestTimeout(Duration.ofMillis(500)))
         .build();

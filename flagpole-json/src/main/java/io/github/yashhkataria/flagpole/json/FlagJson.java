@@ -169,7 +169,28 @@ public final class FlagJson {
         flags.add(sdkFlag(key.stringValue(), node));
       }
     }
-    return new SdkSnapshot(seq.longValue(), flags);
+    JsonNode db = root.get("db");
+    return new SdkSnapshot(
+        db != null && db.isString() ? db.stringValue() : null, seq.longValue(), flags);
+  }
+
+  /** One flag as in a {@link #readSnapshot snapshot}, read as tolerantly. */
+  public static SdkFlag readSdkFlag(String json) {
+    JsonNode node = parse(json);
+    return sdkFlag(keyOf(node), node);
+  }
+
+  /** The key of a flag that was archived: {@code {key}}. */
+  public static String readDeletedKey(String json) {
+    return keyOf(parse(json));
+  }
+
+  private static String keyOf(JsonNode node) {
+    JsonNode key = node.get("key");
+    if (key == null || !key.isString()) {
+      throw new InvalidJsonException(List.of(new ValidationError("key", "is required")));
+    }
+    return key.stringValue();
   }
 
   private static SdkFlag sdkFlag(String key, JsonNode node) {

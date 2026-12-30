@@ -41,7 +41,8 @@ public class ProjectStore {
     jdbc.sql("INSERT INTO environments (project_key, env_id, name) VALUES (?, ?, ?)")
         .params(project, environment.id(), environment.name())
         .update();
-    publisher.publishEvent(new ChangeLogged()); // SDKs can connect to it straight away
+    publisher.publishEvent(
+        new ChangeLogged(project, environment.id())); // SDKs can connect to it straight away
   }
 
   /** A project's environments; empty means the project doesn't exist. */

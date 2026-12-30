@@ -16,20 +16,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Downloads snapshots, remembering the last ETag. Used by one thread at a time. */
-final class Fetcher implements AutoCloseable {
+final class Fetcher {
 
-  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
-
-  private final HttpClient http =
-      HttpClient.newBuilder()
-          .version(HttpClient.Version.HTTP_1_1)
-          .connectTimeout(CONNECT_TIMEOUT)
-          .build();
+  private final HttpClient http;
   private final URI uri;
   private final Duration timeout;
   private String etag;
 
-  Fetcher(URI uri, Duration timeout) {
+  Fetcher(HttpClient http, URI uri, Duration timeout) {
+    this.http = http;
     this.uri = uri;
     this.timeout = timeout;
   }
@@ -70,10 +65,5 @@ final class Fetcher implements AutoCloseable {
     } finally {
       call.cancel(true); // frees the connection; does nothing once the call is done
     }
-  }
-
-  @Override
-  public void close() {
-    http.shutdownNow();
   }
 }

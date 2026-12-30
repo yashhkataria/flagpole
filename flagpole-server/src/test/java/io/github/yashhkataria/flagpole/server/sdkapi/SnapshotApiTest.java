@@ -10,6 +10,7 @@ import io.github.yashhkataria.flagpole.server.TestApi;
 import io.github.yashhkataria.flagpole.server.store.ChangeEvents;
 import io.github.yashhkataria.flagpole.server.store.FlagStore;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
@@ -120,7 +121,7 @@ class SnapshotApiTest {
 
   /** Another replica's snapshots: no save on this one refreshes them, only the test does. */
   private Snapshots replica() {
-    return new Snapshots(events, flags, transactions);
+    return new Snapshots(events, flags, List.of(), transactions);
   }
 
   private static JsonNode body(Snapshots replica, String path) {

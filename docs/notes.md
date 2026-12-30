@@ -345,3 +345,58 @@ required; write "none" only when that is true.
     switch and the undo.
   - Tests: 410 in the build (65 in the server), and 30 for the JavaScript (0.1 s),
     including 16,000 random slider moves that always sum to 100%.
+
+### Phase 5: Real-time streaming and multiple replicas (2026-12-30)
+- **What I built:** Apps keep one connection open and get each change the
+  moment it is saved (server-sent events). Several servers tell each other
+  through Redis that something changed. After a broken connection an app says
+  which change it had last and gets exactly what it missed. `make replicas`
+  runs two servers behind HAProxy.
+- **Key decision and why:** Redis is only a doorbell. Its pub/sub delivers a
+  message at most once: whoever isn't connected never hears it. So the
+  message says "look at Postgres", and Postgres' gap-free numbered log says
+  what changed. A lost message costs up to 5 s, never a change. A second
+  decision: a random id per database in front of every number, because "41"
+  in a new database is a different change 41.
+- **Trade-off I accepted:** An open connection per app costs memory (about
+  120 KB each) and a limit per server (5,000), where polling cost nothing
+  between requests. In return changes take milliseconds instead of up to a
+  minute, and a kill switch works at once. Saving got 3-5% slower.
+- **Something that broke and how I fixed it:** (1) Tried before writing any
+  code: sending to all apps from one thread stops for everyone when one app
+  stops reading. Now each connection has its own small queue and virtual
+  thread, and a full queue means disconnect. (2) Also tried first: Spring's
+  graceful shutdown waits for running requests, and streams never end, so it
+  gave up after its time limit. Streams are now closed before the web server
+  stops. (3) After noticing a missed change the SDK forgot its position, and
+  its next poll could have taken older flags from a server that was behind;
+  a test found it. (4) After an outage the SDK took 5 s to reconnect, because
+  failures of the previous outage still counted; killing servers one after
+  the other showed it. (5) Every save built the full 800 KB download on every
+  server although nobody asked for it any more; now it is built when needed.
+- **Interview question this phase prepares me for (and my answer):** "How do
+  you push updates to thousands of clients across several servers without
+  losing any?" Separate the signal from the data. The data is a numbered log
+  in the database, written in the same transaction as the change. The signal
+  may get lost, because every server also checks the log regularly. Clients
+  remember their last number, so a broken connection, a crashed server or a
+  repeated message are all handled the same way: "give me everything after
+  N", and anything not newer than N is ignored.
+- **Numbers recorded (if any):** MacBook Air (Apple silicon, 10 cores), JDK
+  25.0.5.1, `make measure` with both servers, Postgres, Redis and the apps on
+  this one Mac (load 4-6, a kind cluster also running). Delays run from
+  sending the save to the app using it.
+  - Stream, 1 app: p50 3.7-4.8 ms, p99 13.5-14.2 ms (n = 300). Phase 3's 1 s
+    poll: p50 620-670 ms.
+  - Stream, 100 apps: p50 6.9-7.4 ms, p99 15-23 ms (n = 6,000).
+  - 100 apps on the other server, through Redis: p50 9-10 ms, p99 115-118 ms
+    (n = 6,000; the p99 is a single slow change out of 60).
+  - Killing servers while flags kept changing (`kill -9` and normal stops of
+    each, then Redis frozen and back): 404 changes, all 404 reached the
+    outside calculator, each once and in order. Longest wait 4.6 s, with
+    Redis frozen.
+  - 2,000 idle streams: 119-120 KB of heap each.
+  - Saving, alternating with Phase 4's build: 1 writer p50 2.3 vs 2.3 ms, 20
+    writers 528-530 vs 556-563 writes/s.
+  - Tests: 436 in the build (37 in the SDK, 78 in the server) and
+    30 for the JavaScript.

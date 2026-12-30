@@ -34,6 +34,20 @@ services:
       timeout: 3s
       retries: 30
 
+  # Only for `make replicas`: spreads apps over two servers running on this machine.
+  proxy:
+    profiles: ["replicas"]
+    image: haproxy:3.4.11-alpine
+    environment:
+      SERVER_A: host.docker.internal:${REPLICA_A_PORT:-8091}
+      SERVER_B: host.docker.internal:${REPLICA_B_PORT:-8092}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${PROXY_PORT:-8090}:8090"
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+
 volumes:
   postgres-data:
   redis-data:

@@ -37,17 +37,32 @@ public class Snapshots implements ApplicationRunner {
 
   private record Key(String project, String env) {}
 
+  /** Hears about every new snapshot, in order. Must be quick: it runs while refreshing. */
+  public interface Listener {
+    /**
+     * @param changes what turned the previous snapshot into this one, in order; null if it was
+     *     loaded as a whole, so anything may be different
+     */
+    void changed(String project, String env, Snapshot snapshot, List<Event> changes);
+  }
+
   private static final Logger log = LoggerFactory.getLogger(Snapshots.class);
 
   private final ChangeEvents events;
   private final FlagStore flags;
+  private final List<Listener> listeners;
   private final TransactionTemplate consistentRead;
   private final Map<Key, Snapshot> snapshots = new ConcurrentHashMap<>();
   private volatile boolean loaded;
 
-  Snapshots(ChangeEvents events, FlagStore flags, PlatformTransactionManager transactions) {
+  Snapshots(
+      ChangeEvents events,
+      FlagStore flags,
+      List<Listener> listeners,
+      PlatformTransactionManager transactions) {
     this.events = events;
     this.flags = flags;
+    this.listeners = List.copyOf(listeners);
     this.consistentRead = new TransactionTemplate(transactions);
     consistentRead.setReadOnly(true);
     // The sequence number and the flags must come from the same moment.
@@ -72,38 +87,64 @@ public class Snapshots implements ApplicationRunner {
 
   /** Brings every environment up to date with Postgres. */
   synchronized void refresh() {
-    for (Head head : events.heads()) {
-      Key key = new Key(head.projectKey(), head.envId());
-      Snapshot current = snapshots.get(key);
-      if (current == null || current.seq() != head.sequence()) {
-        snapshots.put(key, next(key, current, head.sequence()));
-      }
-    }
+    events.heads().forEach(this::follow);
     loaded = true;
   }
 
-  private Snapshot next(Key key, Snapshot current, long target) {
-    // A lower number than ours means the database was reset or restored.
-    if (current != null && target > current.seq() && target - current.seq() <= MAX_REPLAY) {
-      List<Event> missed = events.after(key.project(), key.env(), current.seq(), MAX_REPLAY);
-      Snapshot caughtUp = missed.isEmpty() ? null : current.apply(missed);
-      if (caughtUp != null) {
-        return caughtUp;
-      }
+  /**
+   * Brings one environment up to date, so a save costs the same however many projects there are.
+   *
+   * @return false if Postgres couldn't be asked; the last snapshot stays
+   */
+  public synchronized boolean refresh(String project, String env) {
+    try {
+      events.head(project, env).ifPresent(this::follow);
+      return true;
+    } catch (DataAccessException | TransactionException e) {
+      log.atWarn()
+          .addKeyValue("project", project)
+          .addKeyValue("env", env)
+          .setCause(e)
+          .log("could not refresh a snapshot; serving the last one");
+      return false;
     }
-    return load(key);
+  }
+
+  private void follow(Head head) {
+    Key key = new Key(head.projectKey(), head.envId());
+    Snapshot current = snapshots.get(key);
+    boolean sameDatabase = current != null && current.db().equals(head.db());
+    if (sameDatabase && current.seq() == head.sequence()) {
+      return;
+    }
+    Snapshot next = null;
+    List<Event> missed = null;
+    // A lower number than ours means the database was restored.
+    long behind = sameDatabase ? head.sequence() - current.seq() : -1;
+    if (behind > 0 && behind <= MAX_REPLAY) {
+      missed = events.after(key.project(), key.env(), current.seq(), MAX_REPLAY);
+      next = missed.isEmpty() ? null : current.apply(missed);
+    }
+    if (next == null) {
+      missed = null;
+      next = load(key);
+    }
+    snapshots.put(key, next);
+    for (Listener listener : listeners) {
+      listener.changed(key.project(), key.env(), next, missed);
+    }
   }
 
   private Snapshot load(Key key) {
     Snapshot snapshot =
         consistentRead.execute(
             status -> {
-              long seq = events.sequence(key.project(), key.env());
+              Head head = events.head(key.project(), key.env()).orElseThrow();
               TreeMap<String, String> all = new TreeMap<>();
               for (var f : flags.list(key.project(), key.env())) {
                 all.put(f.flag().key(), FlagJson.writeForSdk(f.flag(), f.config()).toString());
               }
-              return new Snapshot(seq, all);
+              return new Snapshot(head.db(), head.sequence(), all);
             });
     log.atInfo()
         .addKeyValue("project", key.project())
@@ -114,7 +155,7 @@ public class Snapshots implements ApplicationRunner {
   }
 
   /** False until the first successful load. */
-  boolean isLoaded() {
+  public boolean isLoaded() {
     return loaded;
   }
 

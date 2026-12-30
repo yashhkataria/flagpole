@@ -6,6 +6,7 @@ dependencies {
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.jdbc)
     implementation(libs.spring.boot.starter.flyway)
+    implementation(libs.spring.boot.starter.data.redis)
     implementation(project(":flagpole-core"))
     implementation(project(":flagpole-json"))
     runtimeOnly(libs.flyway.database.postgresql)

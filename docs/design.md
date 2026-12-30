@@ -377,44 +377,61 @@ Each server replica keeps an in-memory **snapshot** per environment of each
 project: every non-archived flag with its configuration, plus the last
 applied `seq`.
 
-- On a Redis message, and also every 5 s as a safety net (Redis pub/sub
-  drops messages while a subscriber is disconnected), a replica reads
-  `change_events` of that project and environment with `seq > lastSeq` in
-  order, applies them to its snapshot and pushes each one to its connected SSE clients.
-- The replica that saved a change also refreshes right after the commit, so
-  its SDKs don't wait for the 5 s poll. The refresh runs on a thread of its
-  own and rings while one is waiting are merged: a request that waited for
-  it would hold a database connection the refresh may need. Until Phase 5's
-  Redis message, other replicas catch up at their next poll.
+- **After a commit** the replica that saved refreshes that one environment
+  from `change_events` (`seq > lastSeq`, in order) and pushes each change to
+  its connected apps. The refresh runs on a thread of its own, and signals
+  for an environment that is already waiting are merged: a request that
+  waited for it would hold a database connection the refresh may need.
+- **The other replicas** hear of it through Redis pub/sub: a message naming
+  the project and environment, never the change itself. Redis forgets a
+  message nobody is listening to, so it is only a doorbell; what changed is
+  always read from Postgres.
+- **Every 5 s** each replica compares all environments with Postgres, for
+  messages that got lost. So without Redis everything works, up to 5 s
+  later: a server even starts without it, and subscribes when it is there.
+- **Which database:** change numbers start again in a new database, so
+  `database_identity` holds a random id, created with the database. Every
+  position an app is given is `<database id>-<seq>`; if the id doesn't match,
+  the app gets everything. After restoring a backup, give the database a new
+  id (the SQL is in `V2__database_id.sql`).
 - The snapshot API serves the in-memory snapshot with
   `ETag: "<seq>-<fingerprint>"` (8 bytes of the body's SHA-256), and answers
   `304 Not Modified` to a matching `If-None-Match`. The number alone isn't
-  enough: a database that was reset or restored reuses numbers, and an app
-  would keep its old flags without noticing. A running server compares
-  numbers only, so restart it after restoring its database.
+  enough: a database that was reset reuses numbers, and an app would keep its
+  old flags without noticing.
 
 ### SSE stream
 `GET /sdk/v1/projects/{project}/environments/{env}/stream`, `text/event-stream`, events with
-`id: <seq>`:
+`id: <database id>-<seq>`:
 
 | Event | Data |
 |---|---|
-| `put` | full snapshot `{seq, flags[]}`, sent on connect |
-| `patch` | `{seq, flag}` (one flag with this environment's config) |
-| `delete` | `{seq, key}` (flag archived) |
+| `put` | full snapshot `{db, seq, flags[]}` |
+| `patch` | one flag with this environment's config, as in the snapshot |
+| `delete` | `{key}` (flag archived) |
 
-- On reconnect the client sends `Last-Event-ID`. If that `seq` is still in
-  `change_events`, the server replays the missing patches; otherwise it
-  sends a `put`.
+- **On connect** the app sends the last id it has as `Last-Event-ID`. The
+  server sends the changes after it; if it can't (another database, more than
+  1,000 changes behind, or changes older than 7 days), a `put`. A replica
+  keeps the last 1,000 changes in memory, and reads the ones from before its
+  start from Postgres once, so a restart doesn't make every app download
+  everything.
+- **A replica that is behind the app** (it hasn't heard of a change another
+  one already sent) looks at Postgres before it answers. If Postgres is down,
+  it sends nothing older and waits.
+- **Slow apps:** every connection has a queue of 256 messages and its own
+  virtual thread that writes them. An app that stops reading blocks only its
+  own thread; when its queue is full it is disconnected, reconnects and gets
+  what it missed.
 - A comment line (`: ping`) every 15 s keeps proxies from closing idle
-  connections and lets clients detect dead streams.
-- The server closes each stream after 30 min ± random jitter, so
-  long-lived connections rebalance across replicas after a scale-up.
+  connections and lets apps detect dead ones.
+- The server closes each stream after 30 min ± 20% at random, so long-lived
+  connections rebalance across replicas after a scale-up.
+- **On shutdown** streams are closed first. The web server waits for running
+  requests, and these would never end; the apps reconnect to another replica.
 - Per-replica connection limit (default 5,000); beyond it, `503` with
-  `Retry-After`.
-
-Clients apply an update only if its `seq` is greater than the last one
-they applied, so duplicates and replays are harmless.
+  `Retry-After`. An idle stream costs about 120 KB of heap (measured), so the
+  default needs about 600 MB.
 
 ## 9. APIs
 
@@ -484,7 +501,7 @@ EvaluationDetail<Boolean> detail = client.boolVariationDetail("calc-multiply", c
 client.onFlagChange("calc-multiply", change -> log.info("changed: {}", change));
 ```
 
-Built in Phase 3 with polling only; streaming comes in Phase 5.
+Phase 3 built it with polling; Phase 5 added streaming, without changes for apps.
 
 - **States:** `INITIALIZING` (starting, no data yet) → `READY` (has data,
   the last contact worked) ↔ `STALE` (has data, the last contact failed);
@@ -494,8 +511,8 @@ Built in Phase 3 with polling only; streaming comes in Phase 5.
 - **Startup:** fetch the snapshot, wait up to `initTimeout` (default 5 s);
   on timeout, return anyway in `FAILED` and keep trying in the background.
   `build()` throws only for missing or impossible settings.
-- **Changes:** `onFlagChange` runs once per difference between two
-  downloads, after it is in effect, and not for the first download.
+- **Changes:** `onFlagChange` runs once per change (with polling: per
+  difference between two downloads), after it is in effect, and not for the first download.
   Listeners run on a thread of their own, one at a time, with at most 1,000
   waiting: one that throws is logged, and one that hangs can't stop flags
   (and kill switches) from updating.
@@ -505,9 +522,17 @@ Built in Phase 3 with polling only; streaming comes in Phase 5.
   affecting other flags. So a new field may only be added if ignoring it is
   safe; anything that changes who gets what must be a new operator, type or
   serve kind, which old SDKs refuse.
-- **Streaming (Phase 5):** on by default. Reconnect with exponential backoff and
-  full jitter (1 s → 30 s cap). While the stream is down, poll the
-  snapshot every 30 s (with `If-None-Match`).
+- **Streaming:** on by default. The client knows the number of its last
+  change: a lower one is a repeat and ignored, the next one is applied,
+  anything else means something was missed, and it reconnects for a full
+  copy. After a stream that worked it reconnects within a second, at random;
+  after failures with backoff (1 s → 30 s). Each time a stream can't be
+  opened it polls instead, so a network that blocks streams only makes
+  changes slower. A poll never replaces flags with older ones of the same
+  database (a replica that is behind).
+- **Dead connections:** if nothing arrives for 45 s (three pings), the
+  connection is replaced even if it looks open. Both the steady and the wall
+  clock are watched: while a laptop sleeps only the second one goes on.
 - **Polling mode:** streaming off, poll every `pollInterval` (default 60 s,
   up to 10% sooner at random so that apps don't all call at once). After a
   failure it retries after about 1 s, 2 s, 4 s up to 30 s, never slower than
@@ -519,7 +544,7 @@ Built in Phase 3 with polling only; streaming comes in Phase 5.
   snapshot behind one `volatile` reference; updates build a new snapshot.
 - **Privacy:** user ids and attributes are used in the app's memory and never
   sent, logged or stored by the SDK. It sends only `GET` requests for the
-  flags. A test lists everything the server receives and fails if anything
+  flags and the stream, with the number of the last change it has. A test lists everything the server receives and fails if anything
   else appears. This binds later phases too: the usage counts of Phase 7
   hold a flag, a variation and a number, never who. What does reach the
   server is what people type into the dashboard: rule values and named users
@@ -670,9 +695,11 @@ code").
 | Failure | Behaviour |
 |---|---|
 | FlagPole server down | SDKs keep serving their last snapshot (`STALE`); new apps serve defaults until it's back |
-| Redis down | Replicas still catch up from Postgres every 5 s; propagation slows from ~1 s to ≤ 5 s |
+| Redis down | Replicas still catch up from Postgres every 5 s; changes saved on another replica take up to 5 s |
 | Postgres down | Admin writes fail (503); SDKs and streams keep serving the in-memory snapshot |
-| A replica dies | Its SSE clients reconnect to another replica and resume with `Last-Event-ID` |
+| A replica dies | Its apps reconnect to another replica within about a second and continue after their last change |
+| An app stops reading its stream | Only its own connection waits; it is disconnected and catches up later |
+| A stream is dead but looks open | The SDK notices after 45 s of silence and reconnects |
 | Lost Redis message | The 5 s catch-up applies it |
 | Two dashboard users edit at once | The second save gets 409; nothing is lost |
 | Bad flag change | Kill switch or audit history (revert); in a rollout plan, the guardrail |

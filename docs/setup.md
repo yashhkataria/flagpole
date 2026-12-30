@@ -73,6 +73,14 @@ and reload the page.
     be edited, and its history is still there.
 12. Repeat 1 and 2 in a narrow window, and with the system's dark mode.
 
+## Running two servers
+
+`make up`, then `make replicas`: two servers on the same Postgres and Redis,
+behind HAProxy on http://127.0.0.1:8090. Point an app at that address, change
+a flag in the dashboard there, and kill either server (the script prints the
+commands): the app keeps following. Ctrl+C stops everything. It uses the same
+database as `make server`; the two can run at the same time.
+
 ## Trying the SDK from another app
 
 `make publish-local` puts the SDK in `~/.m2`; the README shows how an app

@@ -123,9 +123,10 @@ class FlagJsonTest {
             "s",
             false,
             3);
-    String json = "{\"seq\":12,\"flags\":[" + FlagJson.writeForSdk(flag, config) + "]}";
+    String json =
+        "{\"db\":\"d1\",\"seq\":12,\"flags\":[" + FlagJson.writeForSdk(flag, config) + "]}";
     assertThat(FlagJson.readSnapshot(json.getBytes(StandardCharsets.UTF_8)))
-        .isEqualTo(new SdkSnapshot(12, List.of(new SdkFlag(flag, config, List.of()))));
+        .isEqualTo(new SdkSnapshot("d1", 12, List.of(new SdkFlag(flag, config, List.of()))));
   }
 
   @ParameterizedTest

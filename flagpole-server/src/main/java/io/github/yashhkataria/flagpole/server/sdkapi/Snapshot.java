@@ -12,37 +12,58 @@ import java.util.TreeMap;
 
 /**
  * Every active flag of one environment as of change {@code seq}. Immutable: applying changes makes
- * a new one, so requests read it without locks. The response body is built once per change.
+ * a new one, so requests never see one half-way.
  */
-final class Snapshot {
+public final class Snapshot {
 
+  private final String db;
   private final long seq;
   private final SortedMap<String, String> flags; // key → the flag's JSON
-  private final byte[] body;
-  private final String etag;
 
-  Snapshot(long seq, SortedMap<String, String> flags) {
+  /** Built when first asked for: with streaming, most changes happen without anyone needing it. */
+  private byte[] body;
+
+  private String etag;
+
+  Snapshot(String db, long seq, SortedMap<String, String> flags) {
+    this.db = db;
     this.seq = seq;
     this.flags = Collections.unmodifiableSortedMap(flags);
-    this.body =
-        ("{\"seq\":" + seq + ",\"flags\":[" + String.join(",", flags.values()) + "]}")
-            .getBytes(StandardCharsets.UTF_8);
-    this.etag = "\"" + seq + "-" + fingerprint(body) + "\"";
   }
 
-  long seq() {
+  /** Which database {@link #seq} counts in. */
+  public String db() {
+    return db;
+  }
+
+  public long seq() {
     return seq;
   }
 
-  byte[] body() {
+  /** {@code {db, seq, flags}} as UTF-8 JSON on one line. Shared: don't modify. */
+  public synchronized byte[] body() {
+    if (body == null) {
+      body =
+          ("{\"db\":\""
+                  + db
+                  + "\",\"seq\":"
+                  + seq
+                  + ",\"flags\":["
+                  + String.join(",", flags.values())
+                  + "]}")
+              .getBytes(StandardCharsets.UTF_8);
+    }
     return body;
   }
 
   /**
    * The change number plus a fingerprint of the content. The number alone isn't enough: a database
-   * that was reset or restored reuses numbers, and an app would keep its old flags forever.
+   * that was reset reuses numbers, and an app would keep its old flags forever.
    */
-  String etag() {
+  synchronized String etag() {
+    if (etag == null) {
+      etag = "\"" + seq + "-" + fingerprint(body()) + "\"";
+    }
     return etag;
   }
 
@@ -73,6 +94,6 @@ final class Snapshot {
         next.put(e.flagKey(), e.payload());
       }
     }
-    return new Snapshot(last, next);
+    return new Snapshot(db, last, next);
   }
 }

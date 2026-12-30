@@ -26,17 +26,33 @@ spring:
         # Postgres gives up on a lock after 3 s and on a statement after 5 s.
         options: -c lock_timeout=3000 -c statement_timeout=5000
 
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      connect-timeout: 1s
+      timeout: 1s
+      repositories:
+        enabled: false # only used for messages
+
 server:
   port: ${SERVER_PORT:8080}
   # AUTH: no authentication yet; bind to localhost or keep inside the cluster.
   address: ${SERVER_ADDRESS:127.0.0.1}
   shutdown: graceful
+  tomcat:
+    connection-timeout: 20s # also how long a write waits for an app that stopped reading
+    keep-alive-timeout: 60s
 
 flagpole:
   seed:
     dir: ${FLAGPOLE_SEED_DIR:flags}
   snapshot:
     refresh-interval: ${FLAGPOLE_SNAPSHOT_REFRESH_INTERVAL:5s}
+  stream:
+    max-connections: ${FLAGPOLE_STREAM_MAX_CONNECTIONS:5000}
+    ping-interval: ${FLAGPOLE_STREAM_PING_INTERVAL:15s}
+    max-age: ${FLAGPOLE_STREAM_MAX_AGE:30m}
   events:
     retention: ${FLAGPOLE_EVENT_RETENTION:7d}
     cleanup-interval: ${FLAGPOLE_EVENT_CLEANUP_INTERVAL:1h}
@@ -47,6 +63,9 @@ logging:
       console: ecs
 
 management:
+  health:
+    redis:
+      enabled: false # without Redis, changes only arrive a few seconds later
   endpoints:
     web:
       exposure:
