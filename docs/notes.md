@@ -155,3 +155,75 @@ required; write "none" only when that is true.
     points for 50/50, 20/80, 1/99, three-way and five-way splits.
   - Tests: 290 in core (292 in the build); core's suite runs in about
     0.5 s of test time; `make bench` takes 1 min 56 s.
+
+### Phase 2: Server, storage and admin API (2026-12-25)
+- **What I built:** Flags now live in PostgreSQL and are managed over HTTP.
+  Projects (each with `dev` and `prod`, so two owners can use the same flag
+  key); the Flyway schema; the write path as one transaction (lock the
+  environment, check the version, validate, save, log a numbered change
+  event, write the audit entry); the admin API with `If-Match`/`409`/`428`,
+  problem details with paths, `X-Actor` and request ids; `POST /evaluate`;
+  seed files, export and import; an in-memory snapshot per environment that
+  catches up from the change log every 5 s and serves SDKs with
+  `ETag`/`304`; cleanup of old change events. The JSON mapping is a new
+  module, `flagpole-json`, that the SDK will share.
+- **Key decision and why:** Number each environment's changes with a
+  counter on its row, incremented under that row's lock, instead of a
+  `bigserial`. A `bigserial` number is handed out before commit, so 11 can
+  become visible before 10, and a reader that has seen 11 skips 10 forever.
+  With the lock, commit order is number order, and "give me everything
+  after N" is always complete. A second decision: projects went in now,
+  before any SDK or dashboard exists, because they are part of every
+  primary key and URL; login can be added on top later (Phase 5A). A third,
+  from my review of the first schema: it stored the same configuration JSON
+  four times per edit (current row, change event, audit before, audit
+  after). Now each version is stored once and never changed, and the rest
+  refer to it by number, so copies can't disagree and undo is "save version
+  N again". I kept `project_key` in the keys (one-to-many needs a column,
+  not a relation table) and kept the change log and audit log apart
+  (different readers, numbering and lifetimes).
+- **Trade-off I accepted:** Writes to one environment happen one at a time.
+  Fine for flags, which are read constantly and changed rarely, but it
+  means nothing slow may happen under the lock. Snapshots can be up to 5 s
+  behind until Phase 5's Redis doorbell; `POST /evaluate` reads Postgres
+  so "save, then try it" is never stale. Reading a flag from Postgres now
+  needs a join, and old versions are kept forever.
+- **Something that broke and how I fixed it:** (1) Importing 1,000 flags
+  took 22 s, about 9 round trips per flag, all while holding the locks, so
+  a kill switch would have waited (and timed out). Now each table gets one
+  `INSERT ... SELECT FROM jsonb_to_recordset(...)` whatever the number of
+  flags: 0.7-1.8 s on the same busy machine. (2) A lock timeout answered 500 instead of 503: Spring has
+  no exception for Postgres' `55P03`, so it arrived as an "uncategorized"
+  error; the test that holds a lock found it. (3) With Postgres frozen, a
+  request waited 5 s, not the 3 s I had configured, because Hikari's
+  connection check has its own timeout. (4) Exporting without the bucketing
+  salt would have reshuffled every rollout on import; caught while planning.
+- **Interview question this phase prepares me for (and my answer):** "Where
+  do you use optimistic and pessimistic locking, and why both?" Optimistic
+  for people: someone opens a flag, thinks for five minutes and saves. You
+  can't hold a database lock that long, so the save carries the version it
+  was based on and gets 409 if it changed. Pessimistic for the write itself:
+  every write in an environment needs the next sequence number, so
+  conflicts are certain, not rare; a row lock held for milliseconds is
+  simpler than retrying. Flag-level changes lock all environments, always
+  in id order, so two of them can't deadlock.
+- **Numbers recorded (if any):** MacBook Air (Apple silicon, 10 cores), JDK
+  25.0.5.1, PostgreSQL 18.7 in Docker Desktop, `make measure`
+  on a quiet machine (2026-12-30), two runs.
+  - Config update over HTTP, 1 writer: p50 2.2-2.3 ms, p99 4.5-6.0 ms
+    (n = 1,000).
+  - 20 writers on one environment: p50 34-35 ms, p99 49-69 ms, 531-567
+    writes/s. They queue for the same row lock, so most of it is waiting.
+  - Storing each version once, compared with the first schema in alternating
+    runs: database after 1,000 flags and 3,300 edits 7.7 MB instead of
+    16 MB; write speed the same within noise (531-567 vs 560-586 writes/s).
+  - Import of 1,000 flags: 0.33-0.35 s (the 22 s before the fix was measured
+    on a busy machine, so the two aren't directly comparable).
+  - Snapshot with 1,000 copies of the demo flag: 799 KB; full download p50
+    0.28 ms, p99 0.90 ms; unchanged (`304`) p50 0.09 ms, p99 0.28 ms
+    (measured before the schema change, which doesn't affect them).
+  - The first runs shared the Mac with a kind cluster using up to 9 of its
+    10 cores, and one writer's p50 was 21-23 ms: check the load before
+    trusting a benchmark.
+  - Tests: 356 in the build (47 in the server, most against a real
+    Postgres); the server suite takes about 15 s.

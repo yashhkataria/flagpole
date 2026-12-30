@@ -8,6 +8,11 @@ flag: `off` and `on`). For each **environment** (`dev`, `prod`), the flag
 has a configuration: is it enabled, which users are targeted directly,
 which **rules** apply in what order, and what everyone else gets.
 
+Flags belong to a **project**: one application or team, with its own flags
+and environments. A project owner creates flags in the dashboard and uses
+the flag keys in their own code through the SDK; no JSON file is needed
+(seed files, section 11, are optional starter data).
+
 Applications use an **SDK** that downloads all flag configurations once,
 evaluates flags **locally in memory** (no network call per check) and
 receives changes over a stream within about a second.
@@ -25,8 +30,11 @@ receives changes over a stream within about a second.
   full audit history, metrics, dashboards and alerts.
 
 ### Non-goals (for now)
-- Authentication, authorization, users and roles (see `// AUTH:` markers).
-- Multiple projects or organizations (one implicit project).
+- Authentication, authorization, users and roles until Phase 5A (see
+  `// AUTH:` markers). Projects separate flags; they don't protect them.
+  Until Phase 5A nobody outside gets access: the server stays on localhost
+  or inside the cluster.
+- Organizations above projects.
 - Experimentation statistics (A/B significance).
 - SDKs other than Java (a JS SDK is an extra; section 6 makes it possible).
 
@@ -57,10 +65,16 @@ still catches up from Postgres (section 8).
 
 ## 3. Data model
 
+### Project
+`{key, name}`. The key follows the flag key pattern. Every project starts
+with the environments `dev` and `prod`. A project called `default` always
+exists; seed files go into it. Flag keys are unique within a project, so
+two projects can both have a `new-checkout`. Projects can't be deleted yet.
+
 ### Flag (shared across environments)
 | Field | Meaning |
 |---|---|
-| `key` | Unique id, `^[a-z0-9][a-z0-9-]{1,63}$`, e.g. `calc-multiply` |
+| `key` | Unique id within the project, `^[a-z0-9][a-z0-9-]{1,63}$`, e.g. `calc-multiply` |
 | `description` | Free text |
 | `type` | `boolean` or `string` (`number` and `json` are extras) |
 | `variations` | Ordered list of `{key, value}`; boolean flags have exactly `off=false`, `on=true` |
@@ -86,6 +100,16 @@ attribute: numbers turn into text differently in each language, which
 would give the same user different buckets in different SDKs.
 
 A **condition** is `{attribute, operator, values[], negate?}`.
+
+### Flag document (seed files, export and import)
+One JSON object with the flag's fields and an `environments` map. `salt` is
+optional: leave it out and one is generated. Export always writes it,
+because a flag imported with a new salt would put every user in a new
+bucket and reshuffle its rollouts. An environment that isn't listed is
+created disabled, serving `off` (for a string flag, its first variation).
+Versions are not part of the document. An export (and an import body) is
+`{"flags": [document, ...]}`; a seed file holds one document. Unknown fields are rejected, so a
+typo like `"enabld"` is an error instead of being ignored.
 
 ### Example: the demo flag (`flags/calc-multiply.json`)
 ```json
@@ -208,9 +232,10 @@ Polygon geofences (`withinPolygon`) and reusable **segments** are extras.
 
 Validation limits (rejected with a 400 problem detail): at most 100 rules,
 20 conditions per rule, 10,000 values per condition, 1,000 target users
-per variation, 256 KB per flag document. The Validator in flagpole-core
-checks all of these except the document size, which the server checks on
-the raw JSON (core never sees bytes). It also rejects: unknown operators
+per variation, 256 KB per environment configuration. The Validator in flagpole-core
+checks all of these except the size, which the server checks on the JSON
+(core never sees bytes). Request bodies are read up to 256 KB (16 MB for
+an import) and refused beyond that. It also rejects: unknown operators
 and flag types, values that don't parse for their operator, references to
 variations that don't exist, rollout weights that don't sum to 100000, a
 user listed under two variations' targets, rule ids that are missing,
@@ -244,16 +269,52 @@ Properties (each has a test):
 ## 7. Storage (PostgreSQL)
 
 ```
-environments  (id text PK, name, sequence bigint NOT NULL DEFAULT 0, created_at)
-flags         (key text PK, description, type, variations jsonb, salt,
-               archived bool, version int, created_at, updated_at)
-flag_configs  (flag_key FK, env_id FK, config jsonb, version int,
-               updated_at, PK (flag_key, env_id))
-change_events (env_id, seq bigint, flag_key, kind text /* upsert|delete */,
-               payload jsonb, created_at, PK (env_id, seq))
-audit_log     (id bigserial PK, at, actor, request_id, flag_key, env_id,
-               action, before jsonb, after jsonb)
+projects             (project_key PK, name, created_at)
+environments         (project_key FK, env_id, name, sequence bigint DEFAULT 0,
+                      created_at, PK (project_key, env_id))
+flags                (project_key FK, flag_key, type, salt, version → current,
+                      PK (project_key, flag_key))
+flag_versions        (project_key, flag_key, version, description, variations
+                      jsonb, archived, created_at,
+                      PK (project_key, flag_key, version))
+flag_configs         (project_key, flag_key, env_id, version → current,
+                      PK (project_key, flag_key, env_id))
+flag_config_versions (project_key, flag_key, env_id, version, config jsonb,
+                      created_at, PK (project_key, flag_key, env_id, version))
+change_events        (project_key, env_id, seq bigint, flag_key,
+                      kind /* upsert|delete */, flag_version, config_version,
+                      created_at, PK (project_key, env_id, seq))
+audit_log            (id bigserial PK, at, actor, request_id, project_key,
+                      flag_key, env_id, action, from_version, to_version)
 ```
+
+**Each version is stored once.** A row in `flag_versions` or
+`flag_config_versions` is never changed; the current state, the change log
+and the audit log refer to it by number. Before, one edit wrote the same
+configuration four times (current, event, audit before, audit after), and
+nothing guaranteed that the copies agreed. Storing it once halves what is
+kept forever and makes undo simple: save an old version's configuration
+again, as a new version. Trade-off: reading a flag's current state from
+Postgres takes a join, which only the admin API pays; SDKs are served from
+memory. Old versions are kept forever, because the audit log needs them.
+
+**Why `project_key` is in every key.** An environment and a flag each
+belong to exactly one project (one-to-many), so the link is a column, not a
+separate relation table. `flag_configs` is the relation table between flags
+and environments, which are many-to-many; having `project_key` in both of
+its foreign keys lets Postgres refuse a flag of one project in an
+environment of another. It also keeps each project's rows together, so the
+tables can be partitioned by project later.
+
+**Why `change_events` and `audit_log` are separate.** Every replica reads
+events every few seconds, needs one gap-free sequence per environment, and
+deletes them after 7 days. The audit log is read by people, kept forever,
+and has one row per action however many environments it affects.
+
+`env_id` in `audit_log` is null for a change to the flag itself, which
+affects every environment; the versions are then the flag's, otherwise the
+configuration's. `request_id` links the entry to the logs and isn't unique:
+an import is one request with many entries.
 
 Rules, targets and fallthrough are stored as one `config jsonb` document
 and validated in Java (flagpole-core's Validator) before writing. Decision:
@@ -262,15 +323,26 @@ JSON is what SDKs receive; normalized tables would add joins for no gain.
 Trade-off: Postgres can't enforce rule structure; the validator must.
 
 ### Write path (one transaction)
-1. `SELECT sequence FROM environments WHERE id = ? FOR UPDATE` (lock the
-   environment row; flag-level changes lock every environment in id order
-   to avoid deadlocks).
-2. `UPDATE flag_configs ... WHERE flag_key = ? AND env_id = ? AND version
-   = ?` → 0 rows means someone else changed it: **409 Conflict**.
+1. `SELECT sequence FROM environments WHERE project_key = ? AND env_id =
+   ? FOR UPDATE` (lock the environment row; flag-level changes lock every
+   environment of the project in id order to avoid deadlocks).
+2. Read the flag and configuration, compare the version with `If-Match`
+   → different means someone else changed it: **409 Conflict**. Then
+   validate, insert the new version and make it current. The lock makes this check-then-write safe: nobody
+   else can change this environment until commit.
 3. `sequence + 1` → insert into `change_events` with that `seq`.
-4. Insert into `audit_log` (before and after documents).
+4. Insert into `audit_log` (who, and the version numbers before and after).
 5. Commit; **after commit**, publish `{env, seq}` to Redis channel
-   `flagpole:changes:<env>`.
+   `flagpole:changes:<project>:<env>`.
+
+Creating or importing flags uses a fixed number of statements however many
+flags there are: the locks are held meanwhile, and a kill switch must not
+wait for a big import.
+
+Setting a flag to the state it is already in (a toggle to the same
+`enabled`) writes nothing: no new version, change event or audit entry.
+Waiting for a lock is limited to 3 s and a statement to 5 s; past that, or
+when Postgres is unreachable, the API answers `503`.
 
 Why a per-environment sequence under a row lock instead of a `bigserial`:
 sequence values are handed out before commit, so with `bigserial` a write
@@ -279,23 +351,24 @@ seen 11 would then skip 10 forever. Locking the environment row makes
 commit order equal sequence order.
 
 `change_events` older than 7 days (configurable) are deleted by a
-scheduled job; a client whose last seen `seq` is older gets a full
-snapshot instead.
+scheduled job; a client or replica whose last seen `seq` is older gets a
+full snapshot instead (the first event after its `seq` isn't `seq + 1`).
 
 ## 8. Change propagation
 
-Each server replica keeps an in-memory **snapshot** per environment: every
-non-archived flag with its configuration, plus the last applied `seq`.
+Each server replica keeps an in-memory **snapshot** per environment of each
+project: every non-archived flag with its configuration, plus the last
+applied `seq`.
 
 - On a Redis message, and also every 5 s as a safety net (Redis pub/sub
   drops messages while a subscriber is disconnected), a replica reads
-  `change_events WHERE env_id = ? AND seq > lastSeq ORDER BY seq`, applies
-  them to its snapshot and pushes each one to its connected SSE clients.
+  `change_events` of that project and environment with `seq > lastSeq` in
+  order, applies them to its snapshot and pushes each one to its connected SSE clients.
 - The snapshot API serves the in-memory snapshot with `ETag: "<seq>"`, and
   answers `304 Not Modified` to a matching `If-None-Match`.
 
 ### SSE stream
-`GET /sdk/v1/environments/{env}/stream`, `text/event-stream`, events with
+`GET /sdk/v1/projects/{project}/environments/{env}/stream`, `text/event-stream`, events with
 `id: <seq>`:
 
 | Event | Data |
@@ -321,7 +394,11 @@ they applied, so duplicates and replays are harmless.
 
 All JSON, errors as RFC 9457 problem details.
 
-### Admin API (`/api/v1`, used by the dashboard)
+### Admin API (used by the dashboard)
+`GET /api/v1/projects` lists projects and `POST /api/v1/projects`
+(`{key, name}`) creates one with `dev` and `prod`. Everything else is under
+`/api/v1/projects/{project}`:
+
 | Method and path | Purpose |
 |---|---|
 | `GET /environments` | list environments |
@@ -331,16 +408,28 @@ All JSON, errors as RFC 9457 problem details.
 | `PATCH /flags/{key}` | description, variations; `If-Match: <version>` |
 | `PUT /flags/{key}/environments/{env}` | replace one environment's config; `If-Match` |
 | `POST /flags/{key}/environments/{env}/toggle` | `{enabled}`: the kill switch; no `If-Match` needed |
-| `DELETE /flags/{key}` | archive (soft delete) |
-| `GET /flags/{key}/audit` | audit history, newest first |
+| `DELETE /flags/{key}` | archive (soft delete); the key stays taken |
+| `GET /flags/{key}/versions/{version}` | the flag as it was at that version |
+| `GET /flags/{key}/environments/{env}/versions/{version}` | that configuration as it was; `PUT` it again to undo |
+| `GET /flags/{key}/audit` | audit history (who, action, `fromVersion`, `toVersion`), newest first; `?limit=` (default 50, at most 200) and `?before=<id>` for the next page |
 | `POST /evaluate` | `{flagKey, env, context}` → result and reason (the dashboard's "try it") |
 | `GET /export`, `POST /import` | all flags in the seed-file format |
 
-`If-Match` mismatches return `409` with the current version. The actor in
-the audit log is taken from the `X-Actor` header (default `anonymous`)
-until authentication exists.
+`If-Match` mismatches return `409` with the current version; a missing
+`If-Match` is `428 Precondition Required`. The actor in the audit log is
+taken from the `X-Actor` header (default `anonymous`) until authentication
+exists. `POST /evaluate` reads Postgres, not the in-memory snapshot, so
+"save, then try it" always sees the save. `POST /import` works like
+seeding: it creates missing flags, skips existing ones and reports both;
+if any flag is invalid nothing is imported.
 
-### SDK API (`/sdk/v1`)
+Validation failures are `400` with an `errors` list of `{path, message}`.
+Every response carries `X-Request-Id` (the caller's, or a generated one),
+which is also in the logs and the audit log.
+
+### SDK API (`/sdk/v1/projects/{project}`)
+From Phase 5A an SDK key identifies the project and environment.
+
 | Method and path | Purpose |
 |---|---|
 | `GET /environments/{env}/flags` | full snapshot, `ETag` / `304` |
@@ -351,7 +440,7 @@ until authentication exists.
 
 ```java
 FlagPoleClient client = FlagPoleClient.builder()
-    .baseUrl("http://localhost:8080").environment("dev")
+    .baseUrl("http://localhost:8080").project("default").environment("dev")
     .initTimeout(Duration.ofSeconds(5)).build();
 
 EvalContext ctx = EvalContext.builder("user-42")
@@ -375,7 +464,9 @@ client.onFlagChange("calc-multiply", change -> log.info("changed: {}", change));
   snapshot swapped atomically (`AtomicReference`); updates build a new
   snapshot.
 - **Never throws** from variation methods, never blocks them on the network.
-- **Dependencies:** flagpole-core and Jackson 3 (`tools.jackson`, the major
+- **Dependencies:** flagpole-core, flagpole-json (the flag model's JSON
+  mapping, shared with the server so the two can't drift apart; it needs
+  only core and Jackson) and Jackson 3 (`tools.jackson`, the major
   version Spring Boot 4 uses, so an app using both carries one Jackson) only.
   The build fails if anything else reaches the runtime classpath. Shading
   Jackson is an extra.
@@ -388,7 +479,7 @@ The dashboard is static HTML, CSS and plain JavaScript under
 framework, no build step, no CDN, so it also works inside kind.
 
 Pages:
-- **Flags:** environment selector; each flag with an on/off switch (the
+- **Flags:** project picker (and "new project"); environment selector; each flag with an on/off switch (the
   kill switch, with a confirmation) and a summary of its rules.
 - **Flag detail:** variations; individual targets; a rules editor (add,
   remove, reorder rules; condition rows with attribute, operator and value
@@ -397,7 +488,8 @@ Pages:
   server's validation errors shown next to it.
 - **Try a context:** fill in user id, app version, platform, location; see
   the value, variation and reason from `POST /evaluate`.
-- **History:** the audit log with before/after differences.
+- **History:** the audit log; opening an entry fetches its two versions and
+  shows the difference, and an old version can be restored.
 - **Conflicts:** a `409` shows "This flag changed since you opened it",
   with a reload button. Nothing is overwritten silently.
 - **Actor:** a name field stored in the browser's localStorage and sent as
@@ -405,7 +497,9 @@ Pages:
 
 **Seed files**, the same idea as provisioning Grafana dashboards from the
 repo: on startup the server reads `flags/*.json` (the format in section 3)
-and creates any flag that doesn't exist yet. Unlike Grafana, the dashboard
+and creates any flag that doesn't exist yet in the `default` project (an
+archived flag counts as existing). An invalid file is logged and skipped,
+so one bad file can't stop the server. Unlike Grafana, the dashboard
 must be able to change flags, so seeds never overwrite an existing flag;
 `GET /export` writes the current state back in the same format, so flags
 can be reviewed and committed like code.

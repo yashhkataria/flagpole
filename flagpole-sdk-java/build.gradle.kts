@@ -2,6 +2,7 @@ plugins { `java-library` }
 
 dependencies {
     api(project(":flagpole-core"))
+    implementation(project(":flagpole-json"))
     implementation(platform(libs.jackson.bom))
     implementation(libs.jackson.databind)
 
@@ -11,8 +12,8 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-// The SDK runs inside other people's apps: it may depend on flagpole-core and
-// Jackson only (design section 10). Anything else on its runtime classpath fails the build.
+// The SDK runs inside other people's apps: it may depend on flagpole-core,
+// flagpole-json and Jackson only (design section 10). Anything else on its runtime classpath fails the build.
 val verifySdkDependencies = tasks.register("verifySdkDependencies") {
     description = "Fails if the SDK depends on anything but flagpole-core and Jackson."
     group = "verification"

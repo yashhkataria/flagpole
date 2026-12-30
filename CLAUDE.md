@@ -25,12 +25,14 @@ Base package: io.github.yashhkataria.flagpole
 ## Repo layout
 - flagpole-core/: flag model (records), Evaluator, Bucketer, operators,
   Validator. Zero runtime dependencies; shared by server and SDK.
+- flagpole-json/: the flag model's JSON mapping, shared by server and SDK.
+  Depends on flagpole-core and Jackson only.
 - flagpole-server/: Spring Boot service. Packages: admin (admin API),
   sdkapi (snapshot endpoint), stream (SSE), store (Postgres), audit, seed,
-  rollout (scheduled rollouts, Phase 6), metrics. The dashboard is static
+  web (request ids, errors), rollout (scheduled rollouts, Phase 6), metrics. The dashboard is static
   files under src/main/resources/static/.
-- flagpole-sdk-java/: client library. Depends on flagpole-core and Jackson
-  only; uses the JDK's java.net.http.HttpClient.
+- flagpole-sdk-java/: client library. Depends on flagpole-core,
+  flagpole-json and Jackson only; uses the JDK's java.net.http.HttpClient.
 - demo-calculator/: Spring Boot demo app that uses the SDK.
 - flags/: seed flag files (JSON), provisioned at server startup.
 - testdata/bucketing-vectors.json: hash test vectors every SDK must pass.
@@ -57,7 +59,7 @@ Base package: io.github.yashhkataria.flagpole
 - Config via environment variables, documented in the README.
 - After each change, explain what you did and why in a few lines.
 - Never create cloud resources without asking first.
-- Out of scope until told otherwise: authentication and authorization. The
+- Out of scope until Phase 5A: authentication and authorization. The
   admin API and dashboard are unauthenticated; expose them only on
   localhost or inside the cluster. Mark the places auth will plug in with
   a `// AUTH:` comment.
@@ -82,7 +84,11 @@ make kind-up | make kind-down | make deploy | make load | make experiment
 make failover | make e2e
 
 ## Status
-Phase 0 (project setup) done. Phase 1 (evaluation engine) done: model,
-operators, SemVer, haversine, MurmurHash3 bucketing with shared test
-vectors, Validator, PreparedFlag + Evaluator, JMH benchmarks (`make bench`).
-Next: Phase 2 (server, storage and admin API), not started.
+Phase 0 (project setup) done. Phase 1 (evaluation engine) done. Phase 2
+(server, storage and admin API) done: projects, Postgres with Flyway, the
+locked write path with each version stored once plus change events and
+audit, admin API, seed files,
+export and import, in-memory snapshots with the SDK snapshot endpoint
+(`make server`, `make demo-api`, `make measure`).
+Next: Phase 3 (Java SDK and calculator demo), not started. Phase 5A
+(login, roles, SDK keys) must be done before anyone outside gets access.

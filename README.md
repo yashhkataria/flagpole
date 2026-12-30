@@ -8,8 +8,9 @@ calculator adds two numbers when its flag is off and multiplies them when
 it is on. See [docs/design.md](docs/design.md) for the design and
 [docs/plan.md](docs/plan.md) for the build plan.
 
-> Status: Phase 1 done: the evaluation engine (`flagpole-core`). The server,
-> SDK and demo start but don't serve flags yet (Phases 2 and 3).
+> Status: Phase 2 done: the server stores flags in PostgreSQL and manages
+> them over HTTP. The SDK and demo app come next (Phase 3), then the
+> dashboard (Phase 4).
 
 ## Quick start
 
@@ -19,7 +20,9 @@ hints. Full setup: [docs/setup.md](docs/setup.md).
 ```bash
 make tools   # check required tools
 make up      # start PostgreSQL and Redis (deploy/compose.yaml), wait until healthy
-make test    # run all tests
+make server  # run the server on http://127.0.0.1:8080 (in its own terminal)
+make demo-api # with the server running: a flag's whole life with curl
+make test    # run all tests (needs Docker; `make test-unit` doesn't)
 make build   # compile, check formatting, run all checks, build jars
 make bench   # evaluation benchmarks (JMH, about 3 minutes)
 make down    # stop PostgreSQL and Redis
@@ -32,9 +35,37 @@ make down    # stop PostgreSQL and Redis
 | Module | What it is |
 |---|---|
 | `flagpole-core` | Flag model, evaluator, bucketing, validator. No runtime dependencies (the build enforces it). |
+| `flagpole-json` | The flag model's JSON mapping, shared by the server and the SDK. |
 | `flagpole-server` | Spring Boot service: admin API, snapshot API, SSE stream, dashboard. |
-| `flagpole-sdk-java` | Client library. Depends only on `flagpole-core` and Jackson (the build enforces it). |
+| `flagpole-sdk-java` | Client library. Depends only on `flagpole-core`, `flagpole-json` and Jackson (the build enforces it). |
 | `demo-calculator` | Spring Boot demo app that uses the SDK. |
+
+## The admin API
+
+Flags belong to a project (`default` always exists; `POST /api/v1/projects`
+creates more) and have a configuration per environment (`dev`, `prod`).
+
+```bash
+API=http://127.0.0.1:8080/api/v1/projects/default
+curl $API/flags?env=dev                      # list
+curl $API/flags/calc-multiply                # one flag, with versions
+curl -X POST $API/flags/calc-multiply/environments/dev/toggle \
+  -H 'Content-Type: application/json' -H 'X-Actor: me' -d '{"enabled": false}'
+curl $API/flags/calc-multiply/audit          # who changed what, from and to which version
+curl $API/flags/calc-multiply/environments/dev/versions/1   # any old version
+```
+
+Edits send `If-Match` with the version they were based on, and get `409` if
+someone else changed it first. Errors are problem details (RFC 9457); a bad
+flag lists every problem with its path. All endpoints:
+[design section 9](docs/design.md#9-apis). To undo a change, `PUT` an old
+version's `config` again.
+
+At startup the server creates the flags in `flags/*.json` that don't exist
+yet, in the `default` project. It never overwrites one. The files are
+optional: flags are normally created through the API or the dashboard.
+
+There is no login yet, so keep the server on localhost (Phase 5A adds it).
 
 ## The evaluation engine
 
@@ -68,10 +99,16 @@ All configuration is through environment variables.
 |---|---|---|
 | `SERVER_PORT` | `8080` | flagpole-server |
 | `SERVER_ADDRESS` | `127.0.0.1` | flagpole-server (no authentication yet: keep it local) |
+| `POSTGRES_HOST` | `localhost` | flagpole-server |
+| `POSTGRES_POOL_SIZE` | `10` | flagpole-server (database connections) |
+| `FLAGPOLE_SEED_DIR` | `flags` | flagpole-server (seed files) |
+| `FLAGPOLE_SNAPSHOT_REFRESH_INTERVAL` | `5s` | flagpole-server (how often it catches up from the change log) |
+| `FLAGPOLE_EVENT_RETENTION` | `7d` | flagpole-server (how long change events are kept) |
+| `FLAGPOLE_EVENT_CLEANUP_INTERVAL` | `1h` | flagpole-server |
 | `DEMO_PORT` | `8081` | demo-calculator |
 | `DEMO_ADDRESS` | `127.0.0.1` | demo-calculator |
-| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `flagpole` | deploy/compose.yaml |
-| `POSTGRES_PORT` | `5432` | deploy/compose.yaml (host port) |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `flagpole` | deploy/compose.yaml, flagpole-server |
+| `POSTGRES_PORT` | `5432` | deploy/compose.yaml (host port), flagpole-server |
 | `REDIS_PORT` | `6379` | deploy/compose.yaml (host port) |
 
 ## License

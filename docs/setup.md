@@ -29,6 +29,13 @@ make build
 `make down` stops the containers and keeps their data volumes. To delete
 the data too: `docker compose -f deploy/compose.yaml down -v`.
 
+## Running the server
+
+`make up`, then `make server` in its own terminal; `make demo-api` walks a
+flag through its life. The integration tests start their own throwaway
+Postgres with Testcontainers, so `make test` needs Docker running but not
+`make up`. `make test-unit` runs only the tests that don't need Docker.
+
 ## Formatting
 
 Java code follows google-java-format, checked by Spotless as part of

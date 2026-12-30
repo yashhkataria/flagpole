@@ -8,10 +8,10 @@ GRADLE := ./gradlew
 # Seconds `make up` waits for the containers to become healthy.
 UP_TIMEOUT ?= 90
 
-.PHONY: help tools up down test build lint bench
+.PHONY: help tools up down test test-unit build lint bench server demo-api measure
 
 help: ## Show this help
-	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[36m%-9s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 tools: ## Check that the required tools are installed
 	@scripts/check-tools.sh
@@ -24,6 +24,18 @@ down: ## Stop Postgres and Redis (data volumes are kept)
 
 test: ## Run all tests
 	$(GRADLE) test
+
+test-unit: ## Run only the tests that don't need Docker
+	$(GRADLE) test -PunitOnly
+
+server: ## Run the server on http://127.0.0.1:8080 (needs `make up`)
+	$(GRADLE) :flagpole-server:bootRun
+
+demo-api: ## Create, edit, evaluate and switch off a flag with curl (needs `make server`)
+	@scripts/demo-admin-api.sh
+
+measure: ## Measure write latency and snapshots in a throwaway database (needs `make up`)
+	@scripts/measure-server.sh
 
 lint: ## Check formatting (fix with ./gradlew spotlessApply)
 	$(GRADLE) spotlessCheck

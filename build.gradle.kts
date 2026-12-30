@@ -4,6 +4,7 @@ plugins {
 }
 
 val javaVersion = 25
+val unitOnly = providers.gradleProperty("unitOnly").isPresent
 val googleJavaFormatVersion = libs.versions.google.java.format.get()
 
 allprojects {
@@ -26,7 +27,8 @@ subprojects {
     }
 
     tasks.withType<Test>().configureEach {
-        useJUnitPlatform()
+        // -PunitOnly skips the tests that need Docker (`make test-unit`).
+        useJUnitPlatform { if (unitOnly) excludeTags("docker") }
         testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     }
 

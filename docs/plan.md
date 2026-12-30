@@ -80,6 +80,10 @@ monotonic ramps matter; why there's no regex operator.
 **Goal:** flags live in Postgres and can be managed over HTTP.
 
 **Build**
+- Projects: every flag and environment belongs to one; `default` exists
+  from the start (design section 3).
+- `flagpole-json` module: the model's JSON mapping, shared by the server
+  and the SDK.
 - Flyway migrations for design section 7, seeding `dev` and `prod`.
 - `store` package with `JdbcClient`: the write path from section 7
   (environment row lock, version check, change event, audit, all in one
@@ -91,12 +95,14 @@ monotonic ramps matter; why there's no regex operator.
   `GET /export` / `POST /import`.
 - In-memory snapshot per environment, refreshed from `change_events`
   (polling every 5 s for now; Redis comes in Phase 5).
-- Snapshot API `GET /sdk/v1/environments/{env}/flags` with `ETag`/`304`.
+- Snapshot API `GET /sdk/v1/projects/{project}/environments/{env}/flags`
+  with `ETag`/`304`.
 - Scheduled cleanup of old `change_events`.
 
 **Tests:** Testcontainers integration tests: concurrent edits (two
 threads, one gets 409); sequence numbers gap-free and in commit order
-under 20 concurrent writers; audit before/after; seed is idempotent;
+under 20 concurrent writers; projects don't see each other's flags;
+audit versions before/after; seed is idempotent;
 validation errors come back as problem details with paths.
 
 **Done when:** with `make up` and `make server`, a curl script creates a
@@ -147,7 +153,7 @@ per check; designing an SDK that can never take down its host.
 
 **Goal:** everything in Phase 3 can be done from a browser.
 
-**Build:** the static dashboard in design section 11: flag list with
+**Build:** the static dashboard in design section 11: project picker, flag list with
 environment selector and kill switch, flag detail with targets, rules
 editor, rollout sliders and fallthrough, JSON tab with server-side
 validation errors, "try a context", history with differences, 409
@@ -197,6 +203,34 @@ clients; memory per SSE connection.
 **Interview angle:** Redis pub/sub is at-most-once, so it's a doorbell and
 Postgres is the log; resumable streams with sequence numbers; why the
 jittered maximum age.
+
+---
+
+## Phase 5A: Access (login, roles, SDK keys, published SDK)
+
+**Goal:** a project owner outside the team can be given the dashboard,
+create flags in their own project and use them in their own code. Nobody
+outside gets access before this phase is done.
+
+**Build** (needs its own design section and approval first)
+- Login for the dashboard and admin API; the audit log's actor becomes the
+  signed-in user instead of `X-Actor`.
+- Roles per project (viewer, editor, owner); replace every `// AUTH:`
+  marker.
+- SDK keys: one per project and environment, stored hashed, revocable; the
+  SDK is configured with a key instead of a project and environment.
+- The SDK published so another project can add it to its build, with a
+  short integration guide.
+
+**Tests:** a user can't read or change another project's flags; a viewer
+can't write; a revoked or wrong-environment SDK key is refused.
+
+**Done when:** a new owner signs in, creates a flag in their project, and a
+separate app outside this repository follows it using only the published
+SDK and a key.
+
+**Interview angle:** authentication vs authorization; tenant isolation;
+why SDK keys are scoped and stored hashed.
 
 ---
 
@@ -282,7 +316,5 @@ stranger run the demo.
 - Polygon geofences (`withinPolygon`, ray casting), e.g. delivery zones.
 - SDK disk cache of the last snapshot.
 - Number and JSON flag types.
-- Authentication and authorization: users, roles (viewer, editor,
-  approver), environment-scoped SDK keys; replace every `// AUTH:` marker.
 - Change approvals for `prod` (four-eyes).
-- Publishing the SDK to GitHub Packages.
+- Organizations above projects; deleting a project.
