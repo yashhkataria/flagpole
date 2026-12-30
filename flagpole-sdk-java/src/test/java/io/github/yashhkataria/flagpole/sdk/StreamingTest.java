@@ -117,8 +117,10 @@ class StreamingTest {
 
   @Test
   void signsOfLifeKeepAQuietConnectionOpen() {
-    try (var client = client(b -> b.maxSilence(Duration.ofMillis(400)))) {
-      for (int i = 0; i < 10; i++) {
+    // Longer than the limit in all, but with gaps far below it: a busy machine easily pauses for
+    // half a second, and reconnecting would then be right.
+    try (var client = client(b -> b.maxSilence(Duration.ofMillis(2_500)))) {
+      for (int i = 0; i < 35; i++) {
         LockSupport.parkNanos(Duration.ofMillis(100).toNanos());
         server.send(": ping\n\n");
       }

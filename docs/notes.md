@@ -374,6 +374,10 @@ required; write "none" only when that is true.
   failures of the previous outage still counted; killing servers one after
   the other showed it. (5) Every save built the full 800 KB download on every
   server although nobody asked for it any more; now it is built when needed.
+  (6) CI failed although everything passed here: a test allowed 0.4 s of
+  silence, and GitHub's busier machine paused for longer. Overloading my Mac
+  with 60 busy loops showed the same failure once in 5 runs; with more room
+  it passed 9 of 9. Tests about time need limits far from normal pauses.
 - **Interview question this phase prepares me for (and my answer):** "How do
   you push updates to thousands of clients across several servers without
   losing any?" Separate the signal from the data. The data is a numbered log
